@@ -16,6 +16,10 @@ Everything chartbeat creates is fenced in: app roles carry a permissions boundar
 
 Setup takes two sittings, because AWS needs a day or so before the cost tag can be used. [docs/install.md](docs/install.md) starts with moving DNS to Route 53, the workstation tools and a short-lived admin sign-in, then walks through steps 0 to 17, and ends with how to remove it all.
 
+## Ongoing maintenance
+
+Still under consideration and not built: new versions deploying by themselves when a change merges to `main`, through GitHub Actions and a short-lived AWS sign-in with no stored keys, inside the same limits as a deploy by hand. [docs/maintenance.md](docs/maintenance.md) describes the approach and the open questions.
+
 ## Working on it locally
 
 Node 22 and Python 3.8+. `npm ci`, then `npm run typecheck`, `npm test`, `npm run test:cli`, and `npm run mock` for the whole API on localhost. See [docs/overview.md](docs/overview.md#working-on-it-locally).
