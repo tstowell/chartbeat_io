@@ -165,7 +165,7 @@ aws iam simulate-principal-policy --policy-source-arn $EXEC --action-names route
 
 Expect explicitDeny, implicitDeny, then allowed.
 
-Last, give every other CloudFront distribution and certificate in the account a project tag of its own, so the tag rule protects them too. This only adds a label: it changes nothing about how they work, though they'll show under project = other in Cost Explorer.
+Last, give every other CloudFront distribution and certificate in the account a project tag of its own. The tag rule only blocks tagging a distribution or certificate that already carries a different project tag, so an untagged one could otherwise be tagged chartbeat and come within the deploy role's reach. This only adds a label: it changes nothing about how they work, though they'll show under project = other in Cost Explorer.
 
 ```bash
 for d in $(aws cloudfront list-distributions --query 'DistributionList.Items[].ARN' --output text); do aws cloudfront list-tags-for-resource --resource $d --query "Tags.Items[?Key=='project'].Value" --output text | grep -q . || aws cloudfront tag-resource --resource $d --tags 'Items=[{Key=project,Value=other}]'; done
