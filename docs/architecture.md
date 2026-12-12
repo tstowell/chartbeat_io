@@ -92,14 +92,14 @@ flowchart LR
 
   Topic["SNS topic<br/>chartbeat-alerts"]
   Email["Email to the owner"]
-  Stop["Budget action:<br/>attach chartbeat-spend-stop<br/>(deny everything but logs)<br/>to the app roles"]
+  Stop["Budget action:<br/>attach chartbeat-spend-stop<br/>(deny everything but logs)<br/>to the app roles and the<br/>deploy execution role"]
 
   Alarms --> Topic
   Changes --> Topic
   Pairing --> Topic
   Topic --> Email
   Budget -- "50%, 80%, 100%" --> Email
-  Budget -- "over the limit" --> Stop
+  Budget -- "150%" --> Stop
   Anomaly --> Email
 ```
 

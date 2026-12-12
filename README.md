@@ -17,12 +17,12 @@ chartbeat goes into an AWS account that may hold other things. The design assume
 **Inside AWS**
 
 - **A permissions boundary on every app role.** The five Lambda roles live under `/chartbeat-app/` and carry the `chartbeat-boundary` policy, which caps what they can ever do, whatever policy is attached later. Even a template change can't hand a function more power than the boundary allows.
-- **Roles scoped to chartbeat's own resources.** Each function can reach only the table, buckets, keys and topic named `chartbeat-*`, never the rest of the account.
-- **A deploy that can't escape its lane.** Deploys run as `chartbeat-deployer`, which can only start CloudFormation with the `chartbeat-cfn-exec` role. That role can create only resources named or tagged `chartbeat`, can create roles only with the boundary attached, and can't touch other CloudFront distributions, certificates or DNS records. The key that starts a deploy (`chartbeat-launcher`) can do nothing but assume the deployer.
+- **Roles scoped to chartbeat's own resources.** Each function can reach only the `chartbeat-*` table, buckets and topic and the key hashes under `/chartbeat/keys/`, never the rest of the account.
+- **A deploy that can't escape its lane.** Deploys run as `chartbeat-deployer`, which can only start CloudFormation with the `chartbeat-cfn-exec` role. That role can create only resources named or tagged `chartbeat`, can create roles only with the boundary attached, and can't touch DNS records outside its four names, or other CloudFront distributions and certificates once they carry their own project tag (step 5). The key that starts a deploy (`chartbeat-launcher`) can do nothing but assume the deployer.
 - **The build never sees credentials.** The code is bundled inside a throwaway container that sees only the project folder, so a compromised npm package can't read your AWS keys.
 - **Throttles and reserved concurrency.** Every API has a request-rate limit and every function a fixed concurrency cap, so a flood of requests costs little and can't starve other Lambda functions in the account.
-- **A spend stop.** A $10 monthly budget filtered to the `project=chartbeat` tag emails you at 50%, 80% and 100%, and at 150% attaches a deny-all policy to every chartbeat role. The app stops, but nothing is deleted, and you lift it in one step.
-- **A cost cap on the screen site.** The screen page sits behind CloudFront's flat-rate Free plan and a WAF rate rule, so traffic to it can't run up a bill.
+- **A spend stop.** A $10 monthly budget filtered to the `project=chartbeat` tag emails you at 50%, 80% and 100%, and at 150% attaches a deny-all policy to the five app roles and the deploy execution role. The app stops, but nothing is deleted, and you lift it in one step.
+- **A cost cap on the screen site.** The screen page sits behind a WAF rate rule and, where your account can use it, CloudFront's flat-rate Free plan, so with the plan traffic to it can't run up a bill.
 - **Alerts for every change that matters.** Email goes out for every pairing and unpairing, any change to the keys, code, roles or policies, alarms on errors and traffic, and daily cost anomalies. A change you didn't make is the warning sign.
 
 **In the app**
@@ -159,11 +159,12 @@ Then check the two fences on CloudFront and DNS. Tagging someone else's distribu
 
 ```bash
 aws iam simulate-principal-policy --policy-source-arn $EXEC --action-names cloudfront:TagResource --resource-arns arn:aws:cloudfront::$ACCT:distribution/EOTHEREXAMPLE --context-entries ContextKeyName=aws:ResourceTag/project,ContextKeyValues=other,ContextKeyType=string ContextKeyName=aws:RequestTag/project,ContextKeyValues=chartbeat,ContextKeyType=string --query 'EvaluationResults[].EvalDecision'
+aws iam simulate-principal-policy --policy-source-arn $EXEC --action-names cloudfront:TagResource --resource-arns arn:aws:cloudfront::$ACCT:distribution/EUNTAGGEDEXAMPLE --context-entries ContextKeyName=aws:RequestTag/project,ContextKeyValues=chartbeat,ContextKeyType=string --query 'EvaluationResults[].EvalDecision'
 aws iam simulate-principal-policy --policy-source-arn $EXEC --action-names route53:ChangeResourceRecordSets --resource-arns arn:aws:route53:::hostedzone/$ZONE --context-entries ContextKeyName=route53:ChangeResourceRecordSetsNormalizedRecordNames,ContextKeyValues=www.$DOMAIN,ContextKeyType=stringList ContextKeyName=route53:ChangeResourceRecordSetsRecordTypes,ContextKeyValues=A,ContextKeyType=stringList --query 'EvaluationResults[].EvalDecision'
 aws iam simulate-principal-policy --policy-source-arn $EXEC --action-names route53:ChangeResourceRecordSets --resource-arns arn:aws:route53:::hostedzone/$ZONE --context-entries ContextKeyName=route53:ChangeResourceRecordSetsNormalizedRecordNames,ContextKeyValues=api.$DOMAIN,ContextKeyType=stringList ContextKeyName=route53:ChangeResourceRecordSetsRecordTypes,ContextKeyValues=A,ContextKeyType=stringList --query 'EvaluationResults[].EvalDecision'
 ```
 
-Expect explicitDeny, implicitDeny, then allowed.
+Expect explicitDeny (a distribution tagged as someone else's), allowed (an untagged one, which is the gap the next step closes), implicitDeny (a DNS name outside the four), then allowed.
 
 Last, give every other CloudFront distribution and certificate in the account a project tag of its own. The tag rule only blocks tagging a distribution or certificate that already carries a different project tag, so an untagged one could otherwise be tagged chartbeat and come within the deploy role's reach. This only adds a label: it changes nothing about how they work, though they'll show under project = other in Cost Explorer.
 
@@ -172,7 +173,7 @@ for d in $(aws cloudfront list-distributions --query 'DistributionList.Items[].A
 for c in $(aws acm list-certificates --region us-east-1 --query 'CertificateSummaryList[].CertificateArn' --output text); do aws acm list-tags-for-certificate --region us-east-1 --certificate-arn $c --query "Tags[?Key=='project'].Value" --output text | grep -q . || aws acm add-tags-to-certificate --region us-east-1 --certificate-arn $c --tags Key=project,Value=other; done
 ```
 
-Check: run the two list commands again and every resource shows a project tag. Tag any distribution or certificate you make later the same way.
+Check: run the two list commands again and every resource shows a project tag. Tag any distribution or certificate you make later the same way. If one is ever missed, the tag-change alert from step 10 emails you whenever anything adds a tag to a distribution or certificate, so a deploy claiming one doesn't go unseen.
 
 ### Step 6: Create the launcher user, the deployer role and a CLI profile
 
@@ -643,7 +644,7 @@ If spend is still over 150% when you reverse it, raise the budget first, or the 
 - **Not every cost carries the tag.** Some charges (parts of data transfer, CloudTrail, KMS) may not be counted as chartbeat's. That's what the account-wide backstop budget is for.
 - **The budget action makes things fail; it doesn't switch them off.**
 - **Admins aren't limited.** Everything here limits only the chartbeat roles. You, any other admin and the root user can still change or delete all of it.
-- **The tag is a key.** Anything tagged project=chartbeat falls inside the exec role's reach, so use that tag on nothing else.
+- **The tag is a key.** Anything tagged project=chartbeat falls inside the exec role's reach, so use that tag on nothing else. An untagged CloudFront distribution or certificate can be claimed by tagging it chartbeat, which is why step 5 gives every other one a tag of its own.
 - **The MCP endpoint is public.** claude.ai connects from Anthropic's cloud (160.79.104.0/21), so mcp.example.com has to be reachable from the internet on port 443. Its keys, throttle and lockout are what protect it.
 
 ## Undo it all
@@ -700,7 +701,7 @@ Each picks the simplest option.
 2. **Boundary ARN** is built into the template from the account ID, not a parameter, so a deploy can't point it elsewhere.
 3. **CSP** is set in a meta tag in the page, since the Free CloudFront plan has no response-headers policy.
 4. **MCP** is a small stateless JSON-RPC handler (no SDK). It checks the key itself; GET answers 405. There's no OAuth sign-in; clients send the key as a header.
-5. **Screen tokens** look like `name.secret`, so the authorizer can find the screen's hash in one read. A replaced screen's old token keeps working for 5 minutes so a page mid-reload isn't cut off, but it can only read, never replace the token again.
+5. **Screen tokens** look like `name.secret`, so the authorizer can find the screen's hash in one read. With `ScreenTokenMaxAgeDays` set, a rotated token's old value keeps working for 5 minutes so a page mid-reload isn't cut off, but it can only read, never rotate again. A replaced or unpaired screen's token stops at once, even while the authorizer's cached answer lasts.
 6. **IPv6:** api, ws and mcp get A records only (their API Gateway domains are IPv4 here); screen gets A and AAAA.
 7. **Uncollected approvals** are cleaned up lazily on the next pairing call, with an email.
 8. **A wrong pairing number** answers 409; the third ends the pairing. Unknown codes count toward the 10-minute lockout (five, then 423).
