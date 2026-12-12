@@ -1,6 +1,6 @@
 // npm run build: bundles each Lambda function with esbuild into dist/<function>/ (the template's CodeUri).
 // Native packages (sharp for images, resvg for rendering) can't be bundled, so they're copied with their
-// dependencies into the function's own node_modules. Run it in the arm64 build container (README step 12),
+// dependencies into the function's own node_modules. Run it in the arm64 build container (step 12 of docs/install.md),
 // so npm ci has installed the linux-arm64 binaries that Lambda's arm64 runtime needs.
 import { build } from 'esbuild';
 import fs from 'node:fs';
@@ -85,6 +85,6 @@ function du(p) {
 const platforms = [...nativePlatforms];
 console.log(`native binaries copied for: ${platforms.join(', ') || 'none'}`);
 if (!platforms.includes('linux-arm64')) {
-  console.warn('WARNING: no linux-arm64 native binaries were found. Lambda runs arm64: build in the arm64 container (README step 12) before deploying.');
+  console.warn('WARNING: no linux-arm64 native binaries were found. Lambda runs arm64: build in the arm64 container (step 12 of docs/install.md) before deploying.');
   if (process.env.CHARTBEAT_REQUIRE_ARM64) process.exit(1);
 }

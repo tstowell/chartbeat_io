@@ -104,4 +104,4 @@ flowchart LR
 ```
 
 - Every app role lives under `/chartbeat-app/` with the `chartbeat-boundary` permissions boundary, and every function has a small reserved concurrency.
-- Deploys run through a separate CloudFormation execution role. See the setup walkthrough in the [README](../README.md#setup-walkthrough) for the order things are created in.
+- Deploys run through a separate CloudFormation execution role. See the setup walkthrough in the [install guide](install.md#setup-walkthrough) for the order things are created in.
