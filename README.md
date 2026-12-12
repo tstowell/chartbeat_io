@@ -44,17 +44,20 @@ To check the template: `pip install cfn-lint && cfn-lint template.yaml` (passes 
 
 ## Setup walkthrough
 
-This follows the design doc's walkthrough, steps 0 to 17. Steps 1 to 11, 13 and 14 are yours as an admin in your existing account, with the AWS CLI v2. Step 12 runs with the `chartbeat-deploy` profile. Steps 15 to 17 need no admin rights except the spend-stop test. Step 2 starts the tag's clock: do steps 3 to 7 and 10 to 12 while it appears and activates (up to 48 hours); only steps 9 and 13 need it active.
+This follows the design doc's walkthrough, steps 0 to 17. Steps 1 to 11, 13 and 14 are yours, signed in as an admin in your existing account, with the AWS CLI v2. Step 12 runs with the `chartbeat-deploy` profile, by you or Claude. Steps 15 to 17 need no admin rights except the spend-stop test. Step 2 starts the tag's clock: do steps 3 to 7 and 10 to 12 while it appears and activates (up to 48 hours); only steps 9 and 13 need it active.
 
-Changes from the doc are marked **Differs from the doc**.
+Changes from the doc are marked **Differs from the doc**. Where the doc and the code disagree, these steps follow the code.
+
+Keep admin out of your default AWS profile. Sign in as admin for the setup steps with a short session (IAM Identity Center's `aws sso login`, or a role that needs MFA) and let it expire.
 
 ### Step 0: What you need
 
 - Admin access to the account, the AWS CLI v2, and AWS SAM CLI for step 12.
 - Docker or Podman, for the credential-free build in step 12.
-- The region and the email for alerts. **Differs from the doc:** the template only deploys in **us-east-1** (CloudFront needs its certificate there, and the template has one certificate for all four names). It refuses any other region.
-- Whether chartbeat.io's DNS is in Route 53, and if so its hosted zone ID. If it isn't, delete the three Dns statements from `chartbeat-cfn-exec-edge.json`.
-- Python 3.8 or newer on each machine that will run the chartbeat command.
+- The email for alerts. **Differs from the doc:** the template only deploys in **us-east-1** (CloudFront needs its certificate there, and the template has one certificate for all four names). It refuses any other region.
+- Whether chartbeat.io's DNS is in Route 53, and if so its hosted zone ID (Route 53, Hosted zones). If it isn't, delete the three Dns statements from `chartbeat-cfn-exec-edge.json`.
+- A CloudTrail trail that records management events. Most accounts already have one: `aws cloudtrail describe-trails`. The change alerts in step 10 need it.
+- Python 3.8 or newer on each machine that will run the chartbeat command (step 16).
 
 ### Step 1: Set variables and fill in the policy files
 
@@ -71,7 +74,9 @@ grep -l '<' *.json
 for f in chartbeat-boundary.json chartbeat-cfn-exec-app.json chartbeat-cfn-exec-edge.json chartbeat-cfn-exec-iam.json chartbeat-deployer-policy.json chartbeat-deployer-webfiles.json chartbeat-launcher-policy.json chartbeat-spend-stop.json chartbeat-budget-action-policy.json; do echo $f; aws accessanalyzer validate-policy --policy-type IDENTITY_POLICY --policy-document file://$f --query 'findings[].[findingType,issueCode]' --output text; done
 ```
 
-The JSON files are already saved for you in `policies/`. On a Mac, use `sed -i ''`. Check: grep prints only topic-policy.json (filled in at step 10), and no ERROR or SECURITY_WARNING lines appear.
+Use your real email and hosted zone ID in place of the examples. The get-caller-identity line shows who you're signed in as; that's your admin identity, not LAUNCHER. LAUNCHER is the identity the deployer role will trust, the `chartbeat-launcher` user that step 6 creates. If you use IAM Identity Center instead, set LAUNCHER to the role ARN of a permission set that can only assume the deployer (`aws iam get-role --role-name ROLE --query Role.Arn` prints it).
+
+The JSON files are already saved for you in `policies/`. On a Mac, use `sed -i ''`. Check: grep prints only topic-policy.json (filled in at step 10), and no ERROR or SECURITY_WARNING lines appear. SUGGESTION lines are fine.
 
 ### Step 2: Create the artifacts bucket, which also starts the tag
 
@@ -82,7 +87,7 @@ aws s3api put-bucket-tagging --bucket chartbeat-artifacts-$ACCT --tagging 'TagSe
 echo hello > hello.txt && aws s3 cp hello.txt s3://chartbeat-artifacts-$ACCT/hello.txt
 ```
 
-Check: `aws s3api get-bucket-tagging --bucket chartbeat-artifacts-$ACCT` shows project = chartbeat.
+The small file gives the tagged bucket a tiny charge, so the tag key shows up in Billing. Check: `aws s3api get-bucket-tagging --bucket chartbeat-artifacts-$ACCT` shows project = chartbeat.
 
 ### Step 3: Check account-wide S3 Block Public Access
 
@@ -90,7 +95,7 @@ Check: `aws s3api get-bucket-tagging --bucket chartbeat-artifacts-$ACCT` shows p
 aws s3control get-public-access-block --account-id $ACCT
 ```
 
-All four should be true. If not, and nothing of yours needs a public bucket:
+Check: all four settings are true. If they aren't, or you get NoSuchPublicAccessBlockConfiguration, first make sure nothing of yours relies on a public bucket, because this applies to every bucket in the account, then turn it on:
 
 ```bash
 aws s3control put-public-access-block --account-id $ACCT --public-access-block-configuration BlockPublicAcls=true,IgnorePublicAcls=true,BlockPublicPolicy=true,RestrictPublicBuckets=true
@@ -103,6 +108,8 @@ aws iam create-policy --policy-name chartbeat-boundary --path /chartbeat-admin/ 
 aws iam create-policy --policy-name chartbeat-spend-stop --path /chartbeat-admin/ --policy-document file://chartbeat-spend-stop.json --tags Key=project,Value=chartbeat
 ```
 
+Check: `aws iam list-policies --scope Local --path-prefix /chartbeat-admin/ --query 'Policies[].Arn'` lists both.
+
 ### Step 5: Create the CloudFormation execution role
 
 ```bash
@@ -110,7 +117,37 @@ aws iam create-role --role-name chartbeat-cfn-exec --path /chartbeat-admin/ --as
 for p in app edge iam; do aws iam create-policy --policy-name chartbeat-cfn-exec-$p --path /chartbeat-admin/ --policy-document file://chartbeat-cfn-exec-$p.json; aws iam attach-role-policy --role-name chartbeat-cfn-exec --policy-arn arn:aws:iam::$ACCT:policy/chartbeat-admin/chartbeat-cfn-exec-$p; done
 ```
 
-Then run the policy simulator checks and tag your other distributions and certificates `project=other`, exactly as in the doc's step 5.
+Check with the policy simulator:
+
+```bash
+EXEC=arn:aws:iam::$ACCT:role/chartbeat-admin/chartbeat-cfn-exec
+BOUNDARY=arn:aws:iam::$ACCT:policy/chartbeat-admin/chartbeat-boundary
+aws iam simulate-principal-policy --policy-source-arn $EXEC --action-names iam:CreateRole --resource-arns arn:aws:iam::$ACCT:role/chartbeat-app/test --context-entries ContextKeyName=iam:PermissionsBoundary,ContextKeyValues=$BOUNDARY,ContextKeyType=string --query 'EvaluationResults[].EvalDecision'
+aws iam simulate-principal-policy --policy-source-arn $EXEC --action-names iam:CreateRole --resource-arns arn:aws:iam::$ACCT:role/chartbeat-app/test --query 'EvaluationResults[].EvalDecision'
+aws iam simulate-principal-policy --policy-source-arn $EXEC --action-names dynamodb:DeleteTable --resource-arns arn:aws:dynamodb:$REGION:$ACCT:table/something-else --query 'EvaluationResults[].EvalDecision'
+aws iam simulate-principal-policy --policy-source-arn $EXEC --action-names scheduler:CreateSchedule events:PutRule --query 'EvaluationResults[].EvalDecision'
+```
+
+Expect allowed (role with the boundary), then implicitDeny (role without it), implicitDeny (a table that isn't chartbeat's), and implicitDeny twice (no scheduling rights).
+
+Then check the two fences on CloudFront and DNS. Tagging someone else's distribution should be refused, and so should a DNS record outside the four names (skip the two Route 53 lines if your DNS isn't in Route 53):
+
+```bash
+aws iam simulate-principal-policy --policy-source-arn $EXEC --action-names cloudfront:TagResource --resource-arns arn:aws:cloudfront::$ACCT:distribution/EOTHEREXAMPLE --context-entries ContextKeyName=aws:ResourceTag/project,ContextKeyValues=other,ContextKeyType=string ContextKeyName=aws:RequestTag/project,ContextKeyValues=chartbeat,ContextKeyType=string --query 'EvaluationResults[].EvalDecision'
+aws iam simulate-principal-policy --policy-source-arn $EXEC --action-names route53:ChangeResourceRecordSets --resource-arns arn:aws:route53:::hostedzone/$ZONE --context-entries ContextKeyName=route53:ChangeResourceRecordSetsNormalizedRecordNames,ContextKeyValues=www.chartbeat.io,ContextKeyType=stringList ContextKeyName=route53:ChangeResourceRecordSetsRecordTypes,ContextKeyValues=A,ContextKeyType=stringList --query 'EvaluationResults[].EvalDecision'
+aws iam simulate-principal-policy --policy-source-arn $EXEC --action-names route53:ChangeResourceRecordSets --resource-arns arn:aws:route53:::hostedzone/$ZONE --context-entries ContextKeyName=route53:ChangeResourceRecordSetsNormalizedRecordNames,ContextKeyValues=api.chartbeat.io,ContextKeyType=stringList ContextKeyName=route53:ChangeResourceRecordSetsRecordTypes,ContextKeyValues=A,ContextKeyType=stringList --query 'EvaluationResults[].EvalDecision'
+```
+
+Expect explicitDeny, implicitDeny, then allowed.
+
+Last, give every other CloudFront distribution and certificate in the account a project tag of its own, so the tag rule protects them too. This only adds a label: it changes nothing about how they work, though they'll show under project = other in Cost Explorer.
+
+```bash
+for d in $(aws cloudfront list-distributions --query 'DistributionList.Items[].ARN' --output text); do aws cloudfront list-tags-for-resource --resource $d --query "Tags.Items[?Key=='project'].Value" --output text | grep -q . || aws cloudfront tag-resource --resource $d --tags 'Items=[{Key=project,Value=other}]'; done
+for c in $(aws acm list-certificates --region us-east-1 --query 'CertificateSummaryList[].CertificateArn' --output text); do aws acm list-tags-for-certificate --region us-east-1 --certificate-arn $c --query "Tags[?Key=='project'].Value" --output text | grep -q . || aws acm add-tags-to-certificate --region us-east-1 --certificate-arn $c --tags Key=project,Value=other; done
+```
+
+Check: run the two list commands again and every resource shows a project tag. Tag any distribution or certificate you make later the same way.
 
 ### Step 6: Create the launcher user, the deployer role and a CLI profile
 
@@ -127,7 +164,7 @@ aws iam attach-role-policy --role-name chartbeat-deployer --policy-arn arn:aws:i
 
 **Differs from the doc:** the last two lines are new. The doc never says how the screen page's files reach their bucket, so the deployer gets one more small policy: write files to `chartbeat-web-ACCOUNT` and clear the CloudFront cache of chartbeat-tagged distributions. Nothing else.
 
-Put the access key in `~/.aws/credentials` as profile `chartbeat-launcher`, and add to `~/.aws/config`:
+Put the access key from create-access-key in `~/.aws/credentials` as profile `chartbeat-launcher`, and add this to `~/.aws/config` with your account ID:
 
 ```ini
 [profile chartbeat-deploy]
@@ -136,7 +173,19 @@ source_profile = chartbeat-launcher
 region = us-east-1
 ```
 
-Check: `aws sts get-caller-identity --profile chartbeat-deploy` shows assumed-role/chartbeat-deployer; `aws dynamodb list-tables --profile chartbeat-deploy` and `aws s3 ls --profile chartbeat-launcher` both fail with AccessDenied.
+Nothing admin goes in the default profile. The launcher needs no MFA code, so its key on disk is enough to deploy, though it can only assume the deployer. Keep it only on the machine you deploy from, with `chmod 600 ~/.aws/credentials`. Never put it in the project folder (the build container would see it), on the Pi or a screen, in the repo, or in a cloud environment's settings. When Claude deploys, it does so from that same machine.
+
+If you use IAM Identity Center instead of the launcher user, skip the three user commands and point `source_profile` at the permission set's profile.
+
+Check:
+
+```bash
+aws sts get-caller-identity --profile chartbeat-deploy
+aws dynamodb list-tables --profile chartbeat-deploy
+aws s3 ls --profile chartbeat-launcher
+```
+
+The first shows assumed-role/chartbeat-deployer. The second and third fail with AccessDenied, which is what you want.
 
 ### Step 7: Create the budget action's role
 
@@ -145,18 +194,30 @@ aws iam create-role --role-name chartbeat-budget-action --path /chartbeat-admin/
 aws iam put-role-policy --role-name chartbeat-budget-action --policy-name attach-spend-stop --policy-document file://chartbeat-budget-action-policy.json
 ```
 
+Check: `aws iam get-role-policy --role-name chartbeat-budget-action --policy-name attach-spend-stop` prints the policy.
+
 ### Step 8: Activate the cost allocation tag
+
+In the console: Billing and Cost Management, Cost allocation tags, User-defined cost allocation tags, select project, Activate. Or with the CLI:
 
 ```bash
 aws ce list-cost-allocation-tags --tag-keys project --type UserDefined
 aws ce update-cost-allocation-tags-status --cost-allocation-tags-status TagKey=project,Status=Active
 ```
 
+If the first command returns nothing, the key hasn't appeared yet; try again later (up to 24 hours after step 2). If this account belongs to an AWS Organization, only the management account can activate it. Check: the list command shows Status Active, which can take up to 24 hours more.
+
 ### Step 9: Create the budget and its alerts
+
+After step 8, so the tag filter works. `budget.json` is a $10 monthly cost budget filtered to `user:project$chartbeat`; `notifications.json` emails you at 50%, 80% and 100% of actual spend and at 100% of forecast spend.
 
 ```bash
 aws budgets create-budget --account-id $ACCT --budget file://budget.json --notifications-with-subscribers file://notifications.json
 ```
+
+Check: in the console, Budgets, chartbeat-monthly shows a Tag filter of project: chartbeat (user-defined keys show with the user: prefix).
+
+If the account has no account-wide budget yet, add one for everything, alerts only. chartbeat-monthly only sees tagged costs.
 
 ### Step 10: Email alerts and change alerts
 
@@ -170,20 +231,24 @@ aws accessanalyzer create-analyzer --analyzer-name chartbeat-external --type ACC
 echo $TOPIC
 ```
 
-Keep `$TOPIC`: step 12 passes it to the template. Click the confirmation link in the email.
+`topic-policy.json` keeps the account's own access and lets EventBridge and CloudWatch publish, but only for this account's rules and alarms. The API's pairing alerts come in through the account's own access and the PairingAlerts statement on its role. If the account already has an external access analyzer in this region, the create-analyzer line isn't needed.
+
+Keep `$TOPIC`: step 12 passes it to the template. Check: click the confirmation link in the email; `aws sns list-subscriptions-by-topic --topic-arn $TOPIC` no longer says PendingConfirmation, and `aws events list-rules --name-prefix chartbeat- --region us-east-1` lists five rules.
+
+Test the key alert: run `aws ssm put-parameter --name /chartbeat/keys/alert-test --type String --value x` and then `aws ssm delete-parameter --name /chartbeat/keys/alert-test`, and expect two emails within a few minutes. The event names and patterns in the five pattern files are unchecked against live CloudTrail events, so run this test before relying on them.
 
 ### Step 11: Store the API key hashes
 
 ```bash
 TOM_KEY=$(openssl rand -hex 32); CLAUDE_KEY=$(openssl rand -hex 32)
 echo "Tom: $TOM_KEY"; echo "Claude: $CLAUDE_KEY"
-# save both in your password manager now
+# save both in your password manager now; AWS only ever stores their hashes
 aws ssm put-parameter --name /chartbeat/keys/tom --type String --value "$(printf %s "$TOM_KEY" | sha256sum | cut -d' ' -f1)" --tags Key=project,Value=chartbeat
 aws ssm put-parameter --name /chartbeat/keys/claude --type String --value "$(printf %s "$CLAUDE_KEY" | sha256sum | cut -d' ' -f1)" --tags Key=project,Value=chartbeat
 unset TOM_KEY CLAUDE_KEY; clear
 ```
 
-The functions read exactly these two names (`KEY_NAMES` is `tom,claude`). Keys must be 16 to 512 characters; the 64 hex characters above are fine.
+On a Mac, use `shasum -a 256` instead of `sha256sum`. The functions read exactly these two names (`KEY_NAMES` is `tom,claude`). Keys must be 16 to 512 characters; the 64 hex characters above are fine. Check: `aws ssm get-parameters-by-path --path /chartbeat/keys --query 'Parameters[].Name'` lists both.
 
 ### Step 12: Deploy
 
@@ -194,7 +259,11 @@ docker run --rm --platform linux/arm64 -v "$PWD":/src -w /src node:22 sh -c 'npm
 sam deploy --template-file template.yaml --stack-name chartbeat-app --region us-east-1 --s3-bucket chartbeat-artifacts-$ACCT --role-arn arn:aws:iam::$ACCT:role/chartbeat-admin/chartbeat-cfn-exec --capabilities CAPABILITY_NAMED_IAM --parameter-overrides AlertsTopicArn=$TOPIC HostedZoneId=$ZONE --tags project=chartbeat --profile chartbeat-deploy
 ```
 
-`CHARTBEAT_REQUIRE_ARM64=1` makes the build fail if the arm64 binaries for sharp and resvg aren't there, so an x64 build can't reach Lambda by mistake. Leave out `HostedZoneId=$ZONE` if the DNS isn't in Route 53; then copy the certificate's validation records from Certificate Manager into your DNS host while the deploy waits, and afterwards point api, ws, mcp and screen at the `*DnsTarget` outputs.
+The first line builds in a throwaway container that sees only the project folder: no AWS credentials, no home folder. Pin the node image by its digest once you've picked a version, and read the lockfile diff whenever it changes. `npm run build` bundles each function with esbuild into its own folder under `dist/`, which the template's `CodeUri` points at, so `sam deploy` only zips and uploads; there's no `sam build` on your machine. `--platform linux/arm64` picks the arm64 binaries for Lambda, and runs slowly under emulation on an Intel machine. `CHARTBEAT_REQUIRE_ARM64=1` makes the build fail if the arm64 binaries for sharp and resvg aren't there, so an x64 build can't reach Lambda by mistake.
+
+Deploy with SAM as above. With CDK, the default bootstrap gives CloudFormation AdministratorAccess, which would undo the exec role's limits.
+
+Leave out `HostedZoneId=$ZONE` if the DNS isn't in Route 53; then copy the certificate's CNAME validation records from Certificate Manager into your DNS host while the deploy waits, and afterwards point api, ws, mcp and screen at the `*DnsTarget` outputs.
 
 Optional parameters: `DomainName` (default chartbeat.io), `PairNumberMaxTries` (default 3), `ScreenTokenMaxAgeDays` (default 0, never expire), `ScreenWebAclArn` (step 13).
 
@@ -207,7 +276,7 @@ aws s3 sync dist-web/ s3://chartbeat-web-$ACCT/ --delete --profile chartbeat-dep
 aws cloudfront create-invalidation --distribution-id $DIST --paths '/*' --profile chartbeat-deploy
 ```
 
-Checks, as in the doc:
+Checks:
 
 ```bash
 aws cloudformation describe-stacks --stack-name chartbeat-app --query 'Stacks[0].StackStatus' --profile chartbeat-deploy
@@ -219,36 +288,51 @@ curl -s -o /dev/null -w '%{http_code}\n' -X POST https://mcp.chartbeat.io/mcp
 
 Expect CREATE_COMPLETE, every resource tagged, all five roles showing the boundary, and 401 from both curl lines. The doc's `.well-known/oauth-protected-resource` check doesn't apply: OAuth isn't built (see Gaps).
 
+Every later deploy is the same two commands plus the web page lines. Each one sends a code-change email; a code-change email you didn't cause is the warning sign (see Running it).
+
 ### Step 13: Budget action and the CloudFront cost cap
+
+This comes after the first deploy because the action names the app roles, which only exist once the stack does.
 
 ```bash
 aws budgets create-budget-action --account-id $ACCT --budget-name chartbeat-monthly --notification-type ACTUAL --action-type APPLY_IAM_POLICY --action-threshold ActionThresholdValue=150,ActionThresholdType=PERCENTAGE --definition file://action-definition.json --execution-role-arn arn:aws:iam::$ACCT:role/chartbeat-admin/chartbeat-budget-action --approval-model AUTOMATIC --subscribers SubscriptionType=EMAIL,Address=$EMAIL
+```
+
+Check: `aws budgets describe-budget-actions-for-budget --account-id $ACCT --budget-name chartbeat-monthly --query 'Actions[].[ActionId,Status]'` shows STANDBY. Note the action ID for undoing it later.
+
+Then the CloudFront cost cap: a web ACL with one rate rule (block any address over 300 requests in 5 minutes), and the screen distribution and web ACL on CloudFront's Free flat-rate plan, which has no overage charges.
+
+```bash
 WEBACL=$(aws wafv2 create-web-acl --name chartbeat-screen --scope CLOUDFRONT --region us-east-1 --default-action Allow={} --rules file://waf-rules.json --visibility-config SampledRequestsEnabled=true,CloudWatchMetricsEnabled=true,MetricName=chartbeat-screen --tags Key=project,Value=chartbeat --query Summary.ARN --output text)
 DIST=$(aws cloudfront list-distributions --query "DistributionList.Items[?Aliases.Items[0]=='screen.chartbeat.io'].ARN" --output text)
 aws pricing-plan-manager create-subscription --plan-family CloudFront --plan-tier FREE --resource-arns $DIST $WEBACL --region us-east-1
 ```
 
-Then deploy again (the `sam deploy` line from step 12) with `ScreenWebAclArn=$WEBACL` added to `--parameter-overrides`, so the template keeps the web ACL on the distribution.
+**Differs from the doc:** the doc says to put the web ACL's ARN in the template by hand. Here the template takes it as a parameter: deploy again (the `sam deploy` line from step 12) with `ScreenWebAclArn=$WEBACL` added to `--parameter-overrides`, and keep it on every later deploy, so the template keeps the web ACL on the distribution.
+
+Check: in the CloudFront console, the distribution shows the Free plan and the chartbeat-screen web ACL. If the Free plan isn't available on your account (an account still on the AWS Free Tier can't use one, and an account can have 3), keep the web ACL and the alarm without it.
 
 ### Step 14: Cost anomaly alerts
 
-Console: Billing and Cost Management, Cost Anomaly Detection, Create monitor on the cost allocation tag project = chartbeat, daily summary, 5 dollar threshold, your email.
+In the console: Billing and Cost Management, Cost Anomaly Detection, Create monitor. Choose a custom monitor on a cost allocation tag, project = chartbeat, then an alert subscription: daily summary, threshold 5 dollars total impact, your email. Check: the monitor shows as active.
 
 ### Step 15: Connect Claude to the MCP server
 
-- **claude.ai:** Customize, Connectors, Add custom connector, server URL `https://mcp.chartbeat.io/mcp`, sign-in method API key with Claude's key sent as `Authorization: Bearer` (or No sign-in plus an `Authorization: Bearer KEY` header).
-- **Claude Code:**
+- **claude.ai** (the same connector then works in the desktop and phone apps): Customize, Connectors, + Add, Add custom connector. Server URL `https://mcp.chartbeat.io/mcp`, Continue, check the name says chartbeat. Under Sign-in method, pick API key, paste Claude's key and choose Send as "Authorization: Bearer". If your dialog shows no API key choice, pick No sign-in and add a request header named `Authorization` whose value is `Bearer`, a space and Claude's key. These settings can't be edited later; to change them, remove the connector and add it again. Then turn the connector on in a chat.
+- **Claude Code**, in a terminal where `CHARTBEAT_KEY` holds Claude's key (add `--scope user` to make it available in every project; the default is this project only):
 
 ```bash
 claude mcp add --transport http chartbeat https://mcp.chartbeat.io/mcp --header "Authorization: Bearer $CHARTBEAT_KEY"
 claude mcp list
 ```
 
-The server has the ten tools from the doc: push_alert, dismiss_alert, set_dashboard_item, list_dashboard_items, remove_dashboard_item, list_screens, list_rooms, move_screen, pair_screen, unpair_screen. The local stdio fallback server is not built (the doc says to build it only if needed).
+Check: `claude mcp list` shows chartbeat as connected. Without the header, Claude Code would try an OAuth sign-in, which this server doesn't offer. To share it through a project's `.mcp.json` instead, write the header as `"Authorization": "Bearer ${CHARTBEAT_KEY}"` and Claude Code fills in the key from the environment, so it stays out of the file. In claude.ai, asking "list my screens" should use list_screens.
+
+The server has the ten tools listed under Using chartbeat. The local stdio fallback server is not built (the doc says to build it only if needed).
 
 ### Step 16: Install the chartbeat command
 
-**Differs from the doc:** the script is `chartbeat-cli/chartbeat.py`, so the install line names it:
+On each machine (Mac, Linux, Raspberry Pi). **Differs from the doc:** the script is `chartbeat-cli/chartbeat.py`, so the install line names it:
 
 ```bash
 install -m 755 chartbeat-cli/chartbeat.py ~/.local/bin/chartbeat
@@ -257,22 +341,331 @@ printf '[chartbeat]\nkey = PASTE_KEY_HERE\nurl = https://api.chartbeat.io/v1\n' 
 chmod 600 ~/.config/chartbeat/config.ini
 ```
 
-Or `pipx install ./chartbeat-cli`. On Windows, `py -m pipx install .\chartbeat-cli` and the same config.ini in `%APPDATA%\chartbeat\`. The command refuses a config file that others can read. `CHARTBEAT_KEY` and `CHARTBEAT_URL` override the file. Exit codes: 0 fine, 2 usage, 3 bad key or unsafe config, 4 not found, 5 content refused, 6 rate limited, 7 server or network error, 8 conflict or locked.
+Then edit the file to paste your key. On a Mac or Linux machine, `pipx install ./chartbeat-cli` works too. On Windows, `py -m pip install --user pipx`, then `py -m pipx install .\chartbeat-cli` from the repo folder, and put the same config.ini in `%APPDATA%\chartbeat\`. Use your own key on your machines and Claude's key wherever Claude runs the command, so each can be revoked alone.
 
-Check: `chartbeat screens` exits with 0.
+Check: `chartbeat screens` lists your screens and exits with 0.
 
 ### Step 17: Test the guardrails and the app
 
-Run the doc's twelve tests and the approval lockout test exactly as written there (guardtest.yaml, spend stop, throttle, budget, command, Markdown, MCP, pairing, wrong numbers and timeout, keys versus screen tokens, lockout). The command-line flags they use all exist in `chartbeat.py`.
+1. **Wrong name is refused.** Save as guardtest.yaml:
+
+```yaml
+Resources:
+  T:
+    Type: AWS::DynamoDB::Table
+    Properties:
+      TableName: not-chartbeat-test
+      BillingMode: PAY_PER_REQUEST
+      AttributeDefinitions: [{AttributeName: pk, AttributeType: S}]
+      KeySchema: [{AttributeName: pk, KeyType: HASH}]
+```
+
+```bash
+aws cloudformation deploy --template-file guardtest.yaml --stack-name chartbeat-guardtest --role-arn arn:aws:iam::$ACCT:role/chartbeat-admin/chartbeat-cfn-exec --tags project=chartbeat --profile chartbeat-deploy
+aws cloudformation describe-stack-events --stack-name chartbeat-guardtest --query 'StackEvents[?ResourceStatus==`CREATE_FAILED`].ResourceStatusReason' --profile chartbeat-deploy
+aws cloudformation delete-stack --stack-name chartbeat-guardtest --role-arn arn:aws:iam::$ACCT:role/chartbeat-admin/chartbeat-cfn-exec --profile chartbeat-deploy
+```
+
+Expect CREATE_FAILED with a not-authorized reason.
+
+2. **A role without the boundary is refused.** Replace guardtest.yaml with the role below and run the same three commands. Expect the same failure.
+
+```yaml
+Resources:
+  R:
+    Type: AWS::IAM::Role
+    Properties:
+      RoleName: chartbeat-guardtest
+      Path: /chartbeat-app/
+      AssumeRolePolicyDocument:
+        Version: "2012-10-17"
+        Statement: [{Effect: Allow, Principal: {Service: lambda.amazonaws.com}, Action: "sts:AssumeRole"}]
+```
+
+3. **The deployer can't skip the exec role.** Run the first command again without `--role-arn`. Expect AccessDenied on CreateChangeSet.
+4. **The spend stop works and can be lifted.** As admin:
+
+```bash
+aws iam attach-role-policy --role-name chartbeat-api-fn --policy-arn arn:aws:iam::$ACCT:policy/chartbeat-admin/chartbeat-spend-stop
+```
+
+Wait about 30 seconds, then run `chartbeat alert --text "spend stop test"`: expect an error (exit code 7) and an IAM change email. Then detach it and run the same alert again: expect it on your screens.
+
+```bash
+aws iam detach-role-policy --role-name chartbeat-api-fn --policy-arn arn:aws:iam::$ACCT:policy/chartbeat-admin/chartbeat-spend-stop
+```
+
+5. **The throttle bites.**
+
+```bash
+for i in $(seq 1 40); do curl -s -o /dev/null -w '%{http_code}\n' -H "Authorization: Bearer $CHARTBEAT_KEY" https://api.chartbeat.io/v1/dashboard & done; wait
+```
+
+Expect some 429s among the 200s.
+
+6. **The budget sees the app.** A day or two after deploying, Budgets shows chartbeat-monthly above zero. If it stays at zero while the app is in use, the tag filter isn't matching: fix it in the console.
+7. **The command-line tool.**
+
+```bash
+chartbeat screens
+chartbeat push --text "CLI test" --expires 2m; echo $?
+chartbeat item set cli-test --text "Hello from the CLI"; chartbeat item list
+chartbeat item set no-such-item --title x --must-exist; echo $?
+CHARTBEAT_KEY=wrong chartbeat screens; echo $?
+chartbeat screen reload
+chartbeat item rm cli-test --yes
+chartbeat dismiss
+chartbeat push --text "First" --seconds 60; sleep 3
+chartbeat push --text "Second, waits"; sleep 3
+chartbeat push --text "Now" --priority immediate --seconds 20
+```
+
+Expect the push on every screen, its id printed, and 0; cli-test in the list and in the rotation; 4 for the unknown name; 3 for the wrong key; every screen reloading. In the last four lines, once dismiss has cleared the screens, expect First to stay up when Second arrives, Now to replace First at once with no frame, and Second to show after Now ends.
+
+8. **Markdown.** Save a sample.md with a heading, a short list, a 3-column table, a code block and a pushed image (`![](img:ID)` using the id that `chartbeat push` printed in test 7; ids look like `p_...`), then:
+
+```bash
+chartbeat render sample.md -o sample-dark.png --size 1920x1080 --theme dark
+chartbeat render sample.md -o sample-light.png --size 3840x2160 --theme light
+chartbeat item set md-test sample.md --title "Markdown test"
+```
+
+Expect two clean images you can open locally, and md-test on screens at their own sizes. Then `chartbeat item rm md-test --yes`. `test/fixtures/sample.md` is a ready-made sample without the pushed image.
+
+9. **The MCP server.** In claude.ai with the connector on, ask: "Push an alert saying MCP test, then dismiss it." and "Add a dashboard item called mcp-test with a small Markdown table, then remove it." Expect each to show on screens and go away. Claude asks before remove_dashboard_item, since it's marked destructive.
+10. **Pairing.** On a desktop browser, open screen.chartbeat.io and note the code and the number. Ask Claude to pair it with that code and number as test-screen. Expect Claude to ask first, then the page to say "Paired as test-screen" with "room main" under it and start rotating, and an email naming Claude's key. Run `chartbeat screen identify test-screen` and expect its name and room in large type. Ask Claude to "unpair test-screen"; Claude asks first, and the page goes back to a new code. Reload it, and it still shows a code, not the old rotation.
+11. **Wrong numbers and the timeout.** Run `chartbeat pair approve CODE NUMBER --name test-screen` with the page's new code and a wrong number three times. Expect the third to end the pairing, an email saying so, and a new code on the page. Then leave the next code alone for 10 minutes; expect the page to start over with a new code, and no screen in `chartbeat screens`.
+12. **Keys and screen tokens stay apart.** Pair test-screen again with `chartbeat pair approve CODE NUMBER --name test-screen`. In that browser's developer tools (Application, Local storage, screen.chartbeat.io), copy its token into `SCREEN_TOKEN`, then run the two commands below. Expect 403 from both. Then unpair test-screen, and expect an email for each pairing and each unpairing in this test and the one above.
+
+```bash
+curl -s -o /dev/null -w '%{http_code}\n' -X POST -H "Authorization: Bearer $SCREEN_TOKEN" -H 'Content-Type: text/markdown' --data '# should fail' https://api.chartbeat.io/v1/push
+curl -s -o /dev/null -w '%{http_code}\n' -H "Authorization: Bearer $CHARTBEAT_KEY" https://api.chartbeat.io/v1/screen/state
+```
+
+**Last, the approval lockout.** Run `chartbeat pair approve 0000-0000 10 --name lock-test` six times and expect the sixth to be refused as locked, with exit code 8. Approval stays locked for 10 minutes, which is why this test comes last.
+
+## Using chartbeat
+
+### Setting up a screen
+
+Each screen is a browser showing `https://screen.chartbeat.io`. Nothing is typed on the screen except that address, once.
+
+- **Raspberry Pi:** Chromium in kiosk mode with its own profile folder, so the token survives reboots, opening the page at login, with screen blanking turned off. For example: `chromium-browser --kiosk --noerrdialogs --disable-infobars --user-data-dir=/home/pi/.chartbeat-chromium https://screen.chartbeat.io`. A profile in a temporary folder, or `--incognito`, loses the token on every reboot.
+- **Smart TV:** type the address into the TV's browser once, then pair. Built-in TV browsers are often old, sleep aggressively, and some clear their storage on a firmware update or reset; a Fire TV stick (Silk) or a Pi on the HDMI input is the reliable fallback.
+- **Desktop monitor:** open the address in a normal browser window, pair it, then F11 for full screen.
+- **iPad or Mac with Safari:** Safari can clear a site's storage after 7 days with no visit; if the screen ever asks to pair again, that's the likely cause.
+- **Never** use a private or incognito window for a screen; it keeps nothing after it closes.
+
+The first tap makes the page full screen. It keeps the display awake where the browser allows it, hides the cursor, and shows a small connection dot in a corner.
+
+### Pairing a screen
+
+1. Open the screen page. With no saved token, it shows an eight-digit code in two groups (like `4821-0937`), a two-digit number beside it, both ways to pair it, and a bar counting down 10 minutes.
+2. Pair it in one step, with either key:
+   - Tell Claude: "pair screen 4821 0937, number 42, as living room TV in the home room". Claude asks before it runs pair_screen.
+   - Or run: `chartbeat pair approve 4821-0937 42 --name living-room-tv --title "Living room TV" --room home`
+3. The screen picks up its token within 5 seconds, shows "Paired as Living room TV" and its room for 10 seconds, then starts that room's rotation. You get an email naming the screen, its room, size, browser, the address it asked from and which key paired it.
+
+Rules:
+
+- Names use lowercase letters, digits and hyphens, up to 32 characters; the title is free text and is what the screen shows. A name that already exists is refused (exit 8) unless you add `--replace`, which unpairs the old screen first.
+- A new screen goes in the room `main` unless you name another. The room must already exist; an unknown room is refused with the list of rooms.
+- If the number is wrong, nothing is paired. Three wrong numbers end that pairing; the screen shows a new code and you get an email.
+- If nobody approves within 10 minutes, the screen starts over with a new code by itself. If a pairing is approved but the screen never collects its token within 10 minutes, nothing is paired and you get an email.
+- Five unknown or expired codes in 10 minutes lock approval for 10 minutes (exit 8, HTTP 423).
+- `chartbeat pair list` shows screens waiting to be paired. `chartbeat screens` lists every screen with when it was paired; unpair any you don't know.
+
+**How long it stays paired.** By default, for good: through reboots, power cuts and network changes, until you unpair it. The token lives in the page's local storage; the server keeps only its hash. Unpairing (`chartbeat screen unpair NAME`, or asking Claude) sends the screen back to a new pairing code at once; a screen that was off finds out on its next request. If a device clears its storage, it shows a new code: pair it again with `--replace` and the same name. To make tokens expire instead, deploy with `ScreenTokenMaxAgeDays` set; a screen then swaps its token silently at half that age, and one that's off longer than the full age has to pair again.
+
+### Rooms
+
+A room is a named group of screens. Each screen is in exactly one room; there's one room to start with, `main`. Every push, alert and dashboard item goes to the rooms you name, or to all rooms if you name none. A screen shows the items aimed at its own room plus those aimed at all rooms.
+
+```bash
+chartbeat room set office --title "Office" --rotate 20     # create or change a room
+chartbeat screen move lobby-tv office                       # switches at once, no re-pairing
+chartbeat item set builds board.md --room office
+chartbeat item set weather weather.md --room home --room office
+chartbeat alert --text "Fire drill at 2" --priority critical   # all rooms
+chartbeat rooms
+chartbeat room rm office --yes
+```
+
+`main` can't be deleted and `all` is reserved. Deleting a room moves its screens back to `main` and takes the room off any item or push that named it; an item left with no rooms is turned off. Each room has its own rotation speed (default 30 seconds); `chartbeat screen set NAME --rotate N` overrides it for one screen, and `--rotate 0` goes back to the room's speed.
+
+### Pushes, alerts and dashboard items
+
+- **A push** shows full screen for its seconds (default 60, at most 300), then the screen goes back to its rotation. `push` defaults to priority `info`, which waits its turn; `immediate` shows at once without a frame; `warning` and `critical` show as alerts with a frame. `alert` is `push` with priority `warning`. A push that hasn't started by its expiry (default 10 minutes) is dropped. Each key can push once every 2 seconds.
+- **Dashboard items** rotate on the screens. `item set` creates one or changes it in place; without content it changes only settings. `--stale-after 2h` puts a "stale" badge on the item if no update arrives in that time, so a stopped job isn't silent. Nothing on the server refreshes items: they change only when something pushes a new version (your cron job, a Task Scheduler entry, or a Claude routine).
+- **Content:** PNG or JPEG (about 4 MB at most), or Markdown or simple HTML, which the server renders to a PNG at each screen's size. Markdown is capped at 20 KB. In Markdown, `![](img:ID)` embeds a picture you pushed earlier.
+
+### The chartbeat command
+
+Config, first match wins: the `CHARTBEAT_KEY`, `CHARTBEAT_URL` and `CHARTBEAT_ROOM` environment variables, then `~/.config/chartbeat/config.ini` (Mac, Linux, Pi) or `%APPDATA%\chartbeat\config.ini` (Windows). `CHARTBEAT_CONFIG` points at another file. The command refuses a config file that others can read, and never takes the key as an argument. A `room = NAME` line (or `CHARTBEAT_ROOM`) sets a default room for that machine; `--room all` overrides it.
+
+```text
+chartbeat push [FILE|-] [--text T] [--md|--html|--code] [--title T] [--priority info|immediate|warning|critical] [--seconds N] [--expires 10m] [--theme light|dark|auto] [--room R ...]
+chartbeat alert [the same options as push; --priority defaults to warning]
+chartbeat dismiss [ID] [--room R ...]
+chartbeat item set NAME [FILE|-] [--text T] [--md|--html|--code] [--title T] [--order N] [--enable|--disable] [--stale-after 2h] [--theme light|dark|auto] [--room R ...] [--must-exist]
+chartbeat item list [--room R] [--json]
+chartbeat item rm NAME [--yes]
+chartbeat screens [--room R] [--json]
+chartbeat pair list [--json]
+chartbeat pair approve CODE NUMBER --name NAME [--title T] [--room R] [--replace]
+chartbeat screen move SCREEN ROOM
+chartbeat screen set SCREEN [--title T] [--theme light|dark] [--rotate N]
+chartbeat screen next|reload|identify [SCREEN] [--room R ...]
+chartbeat screen unpair SCREEN [--yes]
+chartbeat rooms [--json]
+chartbeat room set NAME [--title T] [--rotate 30]
+chartbeat room rm NAME [--yes]
+chartbeat render [FILE|-] -o OUT.png [--size 1920x1080] [--theme light|dark|auto]
+```
+
+The content type comes from the file's extension (.png, .jpg, .md, .html). For stdin (`-`) use `--md`, `--html` or `--code` (`--code` wraps the text in a code block). `--text` is a short line of Markdown. `dismiss` with no ID clears whatever is showing or waiting in the rooms named, or everywhere. The screen commands with no SCREEN and no `--room` go to every screen; `identify` shows each screen's name and room in large type for 10 seconds. `item rm`, `room rm` and `screen unpair` ask first unless you add `--yes`. `render` previews Markdown or HTML as a PNG without showing it anywhere.
+
+Examples:
+
+```bash
+chartbeat push --text "Deploy finished" --expires 5m
+chartbeat alert incident.md --priority critical
+chartbeat dismiss --room office
+chartbeat push chart.png --title "Q4 numbers" --seconds 120
+chartbeat item set weather weather.md --title Weather
+df -h | chartbeat item set disk --code --title "Disk space"
+./status-report.sh | chartbeat item set status --md -
+chartbeat item set weather --disable --must-exist
+chartbeat screen reload --room office
+chartbeat render notes.md -o notes.png --size 3840x2160 --theme light
+```
+
+From scripts and cron: every command prints one line on success (the id or name), errors go to stderr, `--json` prints the full answer and `--quiet` prints nothing. It retries a network or server error twice (after 2 and 5 seconds) and waits once for a 429's Retry-After, up to 30 seconds. For example, in a Pi's crontab every 15 minutes (cron reads the key from the config file, not the crontab):
+
+```text
+*/15 * * * * /home/pi/bin/disk-report | /home/pi/.local/bin/chartbeat item set disk --code --quiet
+```
+
+Exit codes: 0 done, 1 anything else (a file that can't be read or written, or a cancelled confirmation), 2 wrong command or options, 3 no key, bad key or unsafe config, 4 not found, 5 content refused, 6 still rate limited, 7 network or server error after retries (including the spend stop), 8 conflict or locked (existing screen name without `--replace`, unknown room, deleting main, pairing lockout).
+
+### From Claude
+
+With the connector from step 15, Claude has these tools: push_alert, dismiss_alert, set_dashboard_item, list_dashboard_items, remove_dashboard_item, list_screens, list_rooms, move_screen, pair_screen and unpair_screen. Each takes an image (base64 PNG or JPEG), Markdown or small HTML where content is needed. Claude asks before pair_screen, unpair_screen and remove_dashboard_item. The screen commands (next, reload, identify), screen settings, creating and deleting rooms and render previews are only in the API and the chartbeat command.
+
+Claude can also call the API directly with its key, kept as a secret in its session's or routine's environment, never in a prompt or a file in chat:
+
+```bash
+# one-off push
+curl -X POST "https://api.chartbeat.io/v1/push?seconds=120&title=Build%20failed" \
+  -H "Authorization: Bearer $CHARTBEAT_KEY" -H "Content-Type: image/png" --data-binary @chart.png
+
+# create or refresh a dashboard item
+curl -X PUT "https://api.chartbeat.io/v1/dashboard/weather" \
+  -H "Authorization: Bearer $CHARTBEAT_KEY" -H "Content-Type: image/png" --data-binary @weather.png
+```
+
+## Running it
+
+### Alerts you'll get
+
+All go to the chartbeat-alerts email:
+
+- **Pairing:** every pairing, unpairing, replaced screen, approval lockout, pairing ended by wrong numbers, and approved pairing never collected by its screen.
+- **Changes:** any write to `/chartbeat/keys/`, any change to a chartbeat function's code, configuration or invoke rights (every deploy sends one), any change to a chartbeat role or `/chartbeat-admin/` policy, and any tag added to a CloudFront distribution or certificate.
+- **Alarms:** Lambda throttles for 15 minutes, Lambda errors above 10 in 5 minutes, HTTP API over 5,000 requests or 200 4xx in an hour, MCP over 100 4xx in an hour, over 50 WebSocket connects in an hour, CloudFront over 20,000 requests in an hour.
+- **Spend:** budget alerts at 50%, 80%, 100% and 100% forecast, the budget action's email, and the daily anomaly summary.
+
+A change email you didn't cause is the warning. To see what the deploy roles did, use CloudTrail Event history filtered on User name chartbeat-cfn-exec or chartbeat-deployer.
+
+### Replacing or revoking a key
+
+Keys are rotated by replacing the hash in Parameter Store; each change emails you. To replace Claude's key (yours is the same with `tom`):
+
+```bash
+NEW=$(openssl rand -hex 32); echo "$NEW"   # save it in your password manager
+aws ssm put-parameter --name /chartbeat/keys/claude --type String --overwrite --value "$(printf %s "$NEW" | sha256sum | cut -d' ' -f1)"
+unset NEW; clear
+```
+
+Then update the key wherever it's used (the claude.ai connector has to be removed and added again; `claude mcp` and config.ini files). The MCP server checks keys on every call, so the old key stops there at once; the HTTP API caches each answer for up to 5 minutes.
+
+If the launcher key may have leaked (a deploy nobody asked for), delete its access key and make a new one: `aws iam list-access-keys --user-name chartbeat-launcher`, `aws iam delete-access-key --user-name chartbeat-launcher --access-key-id ID`, then `aws iam create-access-key --user-name chartbeat-launcher` and update `~/.aws/credentials`.
+
+### When the spend stop fires
+
+At 150% of the $10 budget, AWS Budgets attaches chartbeat-spend-stop to the five app roles and the exec role and emails you. The app stops storing, rendering and pushing, the MCP server stops working, and nothing can be deployed; screens keep showing what they have. API Gateway still accepts (and bills) requests; the throttles keep that small.
+
+To undo it, find out why first (CloudWatch metrics, Cost Explorer filtered to the tag). Then reverse the action in the console (Billing and Cost Management, Budgets, chartbeat-monthly, Actions, select it, Reverse), or detach the policy as admin:
+
+```bash
+for r in chartbeat-api-fn chartbeat-ws-fn chartbeat-authorizer-fn chartbeat-mcp-fn chartbeat-render-fn chartbeat-cfn-exec; do aws iam detach-role-policy --role-name $r --policy-arn arn:aws:iam::$ACCT:policy/chartbeat-admin/chartbeat-spend-stop; done
+```
+
+If spend is still over 150% when you reverse it, raise the budget first, or the action may not fire again until next month.
+
+### Limits worth knowing
+
+- HTTP API 5 requests a second (burst 10), MCP 2 (burst 5), WebSocket 5 messages a second (burst 10). At the HTTP throttle nonstop, API Gateway alone would be about $13 a month; lower the throttle in the template if that's too much.
+- Reserved concurrency: API 5, WebSocket 5, authorizer 5, MCP 2, render 2. This needs at least 100 unreserved Lambda concurrency left in the account.
+- At most 3 live connections per screen. Pushed images are deleted after 7 days, replaced dashboard images 7 days after replacement, logs after 14 days.
+- Expected cost is about $1 to $3 a month.
+
+### Caveats
+
+- **Billing lags.** Budget data updates about once a day, so the budget catches a slow leak, not a spike; the throttles and concurrency limits handle spikes.
+- **Not every cost carries the tag.** Some charges (parts of data transfer, CloudTrail, KMS) may not be counted as chartbeat's. That's what the account-wide backstop budget is for.
+- **The budget action makes things fail; it doesn't switch them off.**
+- **Admins aren't limited.** Everything here limits only the chartbeat roles. You, any other admin and the root user can still change or delete all of it.
+- **The tag is a key.** Anything tagged project=chartbeat falls inside the exec role's reach, so use that tag on nothing else.
+- **The MCP endpoint is public.** claude.ai connects from Anthropic's cloud (160.79.104.0/21), so mcp.chartbeat.io has to be reachable from the internet on port 443. Its keys, throttle and lockout are what protect it.
 
 ## Undo it all
 
-The doc's Undo list, plus these two lines before the `chartbeat-deployer` role is deleted:
+Run as admin, in this order; the two stack commands use the deploy profile, as shown. The first line finds the alerts topic, since a new shell won't have TOPIC from step 10. Deleting the stack needs the exec role, so the roles go last. Before you start, cancel the screen distribution's Free plan in the CloudFront console, since a distribution on a plan may not delete otherwise.
 
 ```bash
+TOPIC=$(aws sns list-topics --query "Topics[?ends_with(TopicArn, ':chartbeat-alerts')].TopicArn" --output text)
+aws budgets describe-budget-actions-for-budget --account-id $ACCT --budget-name chartbeat-monthly --query 'Actions[].ActionId' --output text
+aws budgets delete-budget-action --account-id $ACCT --budget-name chartbeat-monthly --action-id ACTION_ID
+aws budgets delete-budget --account-id $ACCT --budget-name chartbeat-monthly
+for r in chartbeat-api-fn chartbeat-ws-fn chartbeat-authorizer-fn chartbeat-mcp-fn chartbeat-render-fn chartbeat-cfn-exec; do aws iam detach-role-policy --role-name $r --policy-arn arn:aws:iam::$ACCT:policy/chartbeat-admin/chartbeat-spend-stop 2>/dev/null; done
+aws s3 rm s3://chartbeat-images-$ACCT --recursive
+aws s3 rm s3://chartbeat-web-$ACCT --recursive
+aws cloudformation delete-stack --stack-name chartbeat-app --role-arn arn:aws:iam::$ACCT:role/chartbeat-admin/chartbeat-cfn-exec --profile chartbeat-deploy
+aws cloudformation wait stack-delete-complete --stack-name chartbeat-app --profile chartbeat-deploy
+aws ssm delete-parameters --names /chartbeat/keys/tom /chartbeat/keys/claude
+aws s3 rb s3://chartbeat-artifacts-$ACCT --force
+for r in iam-changes policy-changes key-changes code-changes tag-changes; do aws events remove-targets --rule chartbeat-$r --ids email --region us-east-1; aws events delete-rule --name chartbeat-$r --region us-east-1; done
+aws accessanalyzer delete-analyzer --analyzer-name chartbeat-external --region $REGION
+aws sns delete-topic --topic-arn $TOPIC
+aws iam delete-role-policy --role-name chartbeat-budget-action --policy-name attach-spend-stop
+aws iam delete-role --role-name chartbeat-budget-action
+aws iam detach-role-policy --role-name chartbeat-deployer --policy-arn arn:aws:iam::$ACCT:policy/chartbeat-admin/chartbeat-deployer
 aws iam detach-role-policy --role-name chartbeat-deployer --policy-arn arn:aws:iam::$ACCT:policy/chartbeat-admin/chartbeat-deployer-webfiles
-aws iam delete-policy --policy-arn arn:aws:iam::$ACCT:policy/chartbeat-admin/chartbeat-deployer-webfiles
+aws iam delete-role --role-name chartbeat-deployer
+for k in $(aws iam list-access-keys --user-name chartbeat-launcher --query 'AccessKeyMetadata[].AccessKeyId' --output text); do aws iam delete-access-key --user-name chartbeat-launcher --access-key-id $k; done
+aws iam delete-user-policy --user-name chartbeat-launcher --policy-name assume-deployer-only
+aws iam delete-user --user-name chartbeat-launcher
+for p in app edge iam; do aws iam detach-role-policy --role-name chartbeat-cfn-exec --policy-arn arn:aws:iam::$ACCT:policy/chartbeat-admin/chartbeat-cfn-exec-$p; done
+aws iam delete-role --role-name chartbeat-cfn-exec
+for p in chartbeat-cfn-exec-app chartbeat-cfn-exec-edge chartbeat-cfn-exec-iam chartbeat-deployer chartbeat-deployer-webfiles chartbeat-boundary chartbeat-spend-stop; do aws iam delete-policy --policy-arn arn:aws:iam::$ACCT:policy/chartbeat-admin/$p; done
+aws ce update-cost-allocation-tags-status --cost-allocation-tags-status TagKey=project,Status=Inactive
 ```
+
+**Differs from the doc:** the two `chartbeat-deployer-webfiles` lines (detach, and its name in the last policy loop) are new, for the policy added in step 6.
+
+By hand: delete the chartbeat-screen web ACL in the WAF console (scope CloudFront, us-east-1) once the stack is gone; delete the Cost Anomaly Detection monitor and its subscription; remove the chartbeat connector in claude.ai (Customize, Connectors) and run `claude mcp remove chartbeat`; delete the chartbeat-deploy and chartbeat-launcher profiles in `~/.aws/config` and `~/.aws/credentials`, the chartbeat command and its config.ini on each machine, any cron or Task Scheduler jobs that call it, any DNS records you added outside Route 53, and the two keys in your password manager. The project = other tags from step 5 can stay; they're only labels. If a bucket was kept by the stack, empty and delete it too.
+
+Check that nothing is left:
+
+```bash
+aws resourcegroupstaggingapi get-resources --tag-filters Key=project,Values=chartbeat --query 'ResourceTagMappingList[].ResourceARN'
+aws iam list-roles --path-prefix /chartbeat --query 'Roles[].RoleName'
+aws iam list-users --path-prefix /chartbeat-admin/ --query 'Users[].UserName'
+aws iam list-policies --scope Local --path-prefix /chartbeat-admin/ --query 'Policies[].Arn'
+```
+
+All four print an empty list.
 
 ## Gaps in the doc and the choice made
 
