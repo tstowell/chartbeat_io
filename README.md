@@ -14,7 +14,7 @@ Everything chartbeat creates is fenced in: app roles carry a permissions boundar
 
 ## Install
 
-Setup takes two sittings, because AWS needs a day or so before the cost tag can be used. [docs/install.md](docs/install.md) starts with moving DNS to Route 53, the workstation tools and a short-lived admin sign-in, then walks through steps 0 to 17, and ends with how to remove it all.
+Setup takes two sittings, because AWS needs a day or so before the cost tag can be used. [docs/install.md](docs/install.md) starts with moving DNS to Route 53, the workstation tools and a short-lived admin sign-in, then walks through steps 0 to 17, and ends with how to remove it all. A draft workflow for deploying on merge to `main`, with no stored AWS keys, is in [docs/github-deploy.md](docs/github-deploy.md).
 
 ## Working on it locally
 
