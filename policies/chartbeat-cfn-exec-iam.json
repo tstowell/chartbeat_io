@@ -1,0 +1,9 @@
+{"Version": "2012-10-17", "Statement": [
+  {"Sid": "AppRolesNeedBoundary", "Effect": "Allow", "Action": ["iam:CreateRole", "iam:PutRolePolicy", "iam:DeleteRolePolicy", "iam:AttachRolePolicy", "iam:DetachRolePolicy"], "Resource": "arn:aws:iam::<ACCOUNT_ID>:role/chartbeat-app/*", "Condition": {"StringEquals": {"iam:PermissionsBoundary": "arn:aws:iam::<ACCOUNT_ID>:policy/chartbeat-admin/chartbeat-boundary"}}},
+  {"Sid": "ManageAppRoles", "Effect": "Allow", "Action": ["iam:GetRole", "iam:GetRolePolicy", "iam:ListRolePolicies", "iam:ListAttachedRolePolicies", "iam:TagRole", "iam:UntagRole", "iam:UpdateRole", "iam:UpdateAssumeRolePolicy", "iam:DeleteRole"], "Resource": "arn:aws:iam::<ACCOUNT_ID>:role/chartbeat-app/*"},
+  {"Sid": "PassAppRoles", "Effect": "Allow", "Action": "iam:PassRole", "Resource": "arn:aws:iam::<ACCOUNT_ID>:role/chartbeat-app/*", "Condition": {"StringEquals": {"iam:PassedToService": "lambda.amazonaws.com"}}},
+  {"Sid": "ApiGatewayLinkedRole", "Effect": "Allow", "Action": "iam:CreateServiceLinkedRole", "Resource": "*", "Condition": {"StringEquals": {"iam:AWSServiceName": "ops.apigateway.amazonaws.com"}}},
+  {"Sid": "KeepBoundaries", "Effect": "Deny", "Action": ["iam:DeleteRolePermissionsBoundary", "iam:PutRolePermissionsBoundary"], "Resource": "*"},
+  {"Sid": "LeaveAdminAlone", "Effect": "Deny", "Action": ["iam:Create*", "iam:Delete*", "iam:Put*", "iam:Attach*", "iam:Detach*", "iam:Update*", "iam:Set*", "iam:Tag*", "iam:Untag*"], "Resource": ["arn:aws:iam::<ACCOUNT_ID>:role/chartbeat-admin/*", "arn:aws:iam::<ACCOUNT_ID>:policy/chartbeat-admin/*"]},
+  {"Sid": "CannotLiftSpendStop", "Effect": "Deny", "Action": "iam:DetachRolePolicy", "Resource": "*", "Condition": {"ArnEquals": {"iam:PolicyARN": "arn:aws:iam::<ACCOUNT_ID>:policy/chartbeat-admin/chartbeat-spend-stop"}}}
+]}

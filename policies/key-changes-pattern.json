@@ -1,0 +1,1 @@
+{"source": ["aws.ssm"], "detail-type": ["AWS API Call via CloudTrail"], "detail": {"eventName": ["PutParameter", "DeleteParameter", "DeleteParameters", "LabelParameterVersion"], "$or": [{"requestParameters": {"name": [{"prefix": "/chartbeat/keys/"}]}}, {"requestParameters": {"names": [{"prefix": "/chartbeat/keys/"}]}}]}}

@@ -1,0 +1,9 @@
+{"Version": "2012-10-17", "Statement": [
+  {"Sid": "Logs", "Effect": "Allow", "Action": ["logs:CreateLogStream", "logs:PutLogEvents"], "Resource": "arn:aws:logs:<REGION>:<ACCOUNT_ID>:log-group:/aws/lambda/chartbeat-*:*"},
+  {"Sid": "Images", "Effect": "Allow", "Action": ["s3:GetObject", "s3:PutObject", "s3:DeleteObject", "s3:PutObjectTagging"], "Resource": "arn:aws:s3:::chartbeat-images-<ACCOUNT_ID>/*"},
+  {"Sid": "Table", "Effect": "Allow", "Action": ["dynamodb:GetItem", "dynamodb:PutItem", "dynamodb:UpdateItem", "dynamodb:DeleteItem", "dynamodb:Query", "dynamodb:Scan"], "Resource": "arn:aws:dynamodb:<REGION>:<ACCOUNT_ID>:table/chartbeat-*"},
+  {"Sid": "Sockets", "Effect": "Allow", "Action": "execute-api:ManageConnections", "Resource": "arn:aws:execute-api:<REGION>:<ACCOUNT_ID>:*/*/*/@connections/*"},
+  {"Sid": "KeyHashes", "Effect": "Allow", "Action": "ssm:GetParameter", "Resource": "arn:aws:ssm:<REGION>:<ACCOUNT_ID>:parameter/chartbeat/*"},
+  {"Sid": "InvokeRender", "Effect": "Allow", "Action": "lambda:InvokeFunction", "Resource": "arn:aws:lambda:<REGION>:<ACCOUNT_ID>:function:chartbeat-render"},
+  {"Sid": "PairingAlerts", "Effect": "Allow", "Action": "sns:Publish", "Resource": "arn:aws:sns:<REGION>:<ACCOUNT_ID>:chartbeat-alerts"}
+]}

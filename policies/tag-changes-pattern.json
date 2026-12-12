@@ -1,0 +1,1 @@
+{"source": ["aws.cloudfront", "aws.acm"], "detail-type": ["AWS API Call via CloudTrail"], "detail": {"eventName": ["TagResource", "AddTagsToCertificate"]}}

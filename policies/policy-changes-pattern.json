@@ -1,0 +1,1 @@
+{"source": ["aws.iam"], "detail-type": ["AWS API Call via CloudTrail"], "detail": {"eventName": ["CreatePolicyVersion", "SetDefaultPolicyVersion", "DeletePolicy"], "requestParameters": {"policyArn": [{"prefix": "arn:aws:iam::<ACCOUNT_ID>:policy/chartbeat-admin/"}]}}}

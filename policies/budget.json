@@ -1,0 +1,1 @@
+{"BudgetName": "chartbeat-monthly", "BudgetType": "COST", "TimeUnit": "MONTHLY", "BudgetLimit": {"Amount": "10", "Unit": "USD"}, "CostFilters": {"TagKeyValue": ["user:project$chartbeat"]}}

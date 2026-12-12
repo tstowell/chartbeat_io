@@ -1,0 +1,8 @@
+{"Version": "2012-10-17", "Statement": [
+  {"Sid": "ChangeStacksOnlyAsExecRole", "Effect": "Allow", "Action": ["cloudformation:CreateStack", "cloudformation:UpdateStack", "cloudformation:DeleteStack", "cloudformation:CreateChangeSet"], "Resource": "arn:aws:cloudformation:<REGION>:<ACCOUNT_ID>:stack/chartbeat-*/*", "Condition": {"StringEquals": {"cloudformation:RoleArn": "arn:aws:iam::<ACCOUNT_ID>:role/chartbeat-admin/chartbeat-cfn-exec"}}},
+  {"Sid": "RunAndReadStacks", "Effect": "Allow", "Action": ["cloudformation:ExecuteChangeSet", "cloudformation:DeleteChangeSet", "cloudformation:DescribeChangeSet", "cloudformation:DescribeStacks", "cloudformation:DescribeStackEvents", "cloudformation:DescribeStackResources", "cloudformation:GetTemplate", "cloudformation:GetTemplateSummary", "cloudformation:ListStackResources"], "Resource": "arn:aws:cloudformation:<REGION>:<ACCOUNT_ID>:stack/chartbeat-*/*"},
+  {"Sid": "SamTransform", "Effect": "Allow", "Action": "cloudformation:CreateChangeSet", "Resource": "arn:aws:cloudformation:<REGION>:aws:transform/Serverless-2016-10-31"},
+  {"Sid": "Validate", "Effect": "Allow", "Action": ["cloudformation:ValidateTemplate", "cloudformation:ListStacks"], "Resource": "*"},
+  {"Sid": "PassExecRole", "Effect": "Allow", "Action": "iam:PassRole", "Resource": "arn:aws:iam::<ACCOUNT_ID>:role/chartbeat-admin/chartbeat-cfn-exec", "Condition": {"StringEquals": {"iam:PassedToService": "cloudformation.amazonaws.com"}}},
+  {"Sid": "BuildFiles", "Effect": "Allow", "Action": ["s3:PutObject", "s3:GetObject", "s3:ListBucket", "s3:GetBucketLocation"], "Resource": ["arn:aws:s3:::chartbeat-artifacts-<ACCOUNT_ID>", "arn:aws:s3:::chartbeat-artifacts-<ACCOUNT_ID>/*"]}
+]}

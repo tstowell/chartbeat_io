@@ -1,0 +1,889 @@
+AWSTemplateFormatVersion: "2010-09-09"
+Transform: AWS::Serverless-2016-10-31
+Description: >
+  chartbeat: push pictures, Markdown and HTML to screens. Every name starts with chartbeat-,
+  everything taggable carries project=chartbeat, and the five app roles live under /chartbeat-app/
+  with the chartbeat-boundary permissions boundary. Deploy with walkthrough step 12 (README).
+
+Parameters:
+  AlertsTopicArn:
+    Type: String
+    Description: ARN of the chartbeat-alerts SNS topic from walkthrough step 10.
+    AllowedPattern: "arn:aws:sns:[a-z0-9-]+:[0-9]{12}:chartbeat-alerts"
+  DomainName:
+    Type: String
+    Default: chartbeat.io
+    Description: The api., ws., mcp. and screen. hosts go under this domain.
+  HostedZoneId:
+    Type: String
+    Default: ""
+    Description: Route 53 hosted zone ID for DomainName. Leave empty if its DNS is elsewhere (then validate the certificate and add the four records by hand).
+  ScreenWebAclArn:
+    Type: String
+    Default: ""
+    Description: ARN of the chartbeat-screen WAF web ACL from walkthrough step 13. Empty on the first deploy.
+  PairNumberMaxTries:
+    Type: Number
+    Default: 3
+    MinValue: 1
+    MaxValue: 10
+    Description: Wrong two-digit numbers allowed before a pairing ends.
+  ScreenTokenMaxAgeDays:
+    Type: Number
+    Default: 0
+    MinValue: 0
+    MaxValue: 3650
+    Description: 0 means screen tokens never expire. Otherwise screens swap their token at half this age and old tokens stop working at this age.
+
+Rules:
+  UsEast1Only:
+    Assertions:
+      - Assert: !Equals [!Ref "AWS::Region", us-east-1]
+        AssertDescription: >
+          Deploy in us-east-1. CloudFront only takes certificates from us-east-1 and its metrics live there;
+          another region needs a separate certificate stack, which this template does not include.
+
+Conditions:
+  HasZone: !Not [!Equals [!Ref HostedZoneId, ""]]
+  HasWebAcl: !Not [!Equals [!Ref ScreenWebAclArn, ""]]
+
+Mappings:
+  Fixed:
+    CloudFront:
+      HostedZoneId: Z2FDTNDATAQYW2
+      CachingOptimized: 658327ea-f89d-4fab-a63d-7e88639e58f6
+
+Globals:
+  Function:
+    Runtime: nodejs22.x
+    Architectures: [arm64]
+    Handler: index.handler
+    Tags:
+      project: chartbeat
+
+Resources:
+  # ---------------------------------------------------------------- storage
+  Table:
+    Type: AWS::DynamoDB::Table
+    Properties:
+      TableName: chartbeat-main
+      BillingMode: PAY_PER_REQUEST
+      OnDemandThroughput:
+        MaxReadRequestUnits: 25
+        MaxWriteRequestUnits: 25
+      AttributeDefinitions:
+        - { AttributeName: pk, AttributeType: S }
+        - { AttributeName: sk, AttributeType: S }
+      KeySchema:
+        - { AttributeName: pk, KeyType: HASH }
+        - { AttributeName: sk, KeyType: RANGE }
+      TimeToLiveSpecification:
+        AttributeName: ttl
+        Enabled: true
+      Tags:
+        - { Key: project, Value: chartbeat }
+
+  ImagesBucket:
+    Type: AWS::S3::Bucket
+    Properties:
+      BucketName: !Sub chartbeat-images-${AWS::AccountId}
+      PublicAccessBlockConfiguration:
+        BlockPublicAcls: true
+        IgnorePublicAcls: true
+        BlockPublicPolicy: true
+        RestrictPublicBuckets: true
+      OwnershipControls:
+        Rules: [{ ObjectOwnership: BucketOwnerEnforced }]
+      BucketEncryption:
+        ServerSideEncryptionConfiguration:
+          - ServerSideEncryptionByDefault: { SSEAlgorithm: AES256 }
+      LifecycleConfiguration:
+        Rules:
+          - Id: pushes-after-7-days
+            Status: Enabled
+            Prefix: push/
+            ExpirationInDays: 7
+          - Id: superseded-after-7-days
+            Status: Enabled
+            TagFilters: [{ Key: superseded, Value: "true" }]
+            ExpirationInDays: 7
+          - Id: abort-unfinished-uploads
+            Status: Enabled
+            AbortIncompleteMultipartUpload: { DaysAfterInitiation: 1 }
+      Tags:
+        - { Key: project, Value: chartbeat }
+
+  WebBucket:
+    Type: AWS::S3::Bucket
+    Properties:
+      BucketName: !Sub chartbeat-web-${AWS::AccountId}
+      PublicAccessBlockConfiguration:
+        BlockPublicAcls: true
+        IgnorePublicAcls: true
+        BlockPublicPolicy: true
+        RestrictPublicBuckets: true
+      OwnershipControls:
+        Rules: [{ ObjectOwnership: BucketOwnerEnforced }]
+      BucketEncryption:
+        ServerSideEncryptionConfiguration:
+          - ServerSideEncryptionByDefault: { SSEAlgorithm: AES256 }
+      Tags:
+        - { Key: project, Value: chartbeat }
+
+  WebBucketPolicy:
+    Type: AWS::S3::BucketPolicy
+    Properties:
+      Bucket: !Ref WebBucket
+      PolicyDocument:
+        Version: "2012-10-17"
+        Statement:
+          - Sid: CloudFrontReadsThroughOac
+            Effect: Allow
+            Principal: { Service: cloudfront.amazonaws.com }
+            Action: s3:GetObject
+            Resource: !Sub ${WebBucket.Arn}/*
+            Condition:
+              StringEquals:
+                AWS:SourceArn: !Sub arn:aws:cloudfront::${AWS::AccountId}:distribution/${ScreenDistribution}
+
+  # ---------------------------------------------------------------- roles (all under /chartbeat-app/ with the boundary)
+  ApiRole:
+    Type: AWS::IAM::Role
+    Properties:
+      RoleName: chartbeat-api-fn
+      Path: /chartbeat-app/
+      PermissionsBoundary: !Sub arn:aws:iam::${AWS::AccountId}:policy/chartbeat-admin/chartbeat-boundary
+      AssumeRolePolicyDocument: &LambdaTrust
+        Version: "2012-10-17"
+        Statement:
+          - Effect: Allow
+            Principal: { Service: lambda.amazonaws.com }
+            Action: sts:AssumeRole
+      Policies:
+        - PolicyName: chartbeat-api
+          PolicyDocument:
+            Version: "2012-10-17"
+            Statement:
+              - Sid: Images
+                Effect: Allow
+                Action: [s3:GetObject, s3:PutObject, s3:DeleteObject, s3:PutObjectTagging]
+                Resource: !Sub arn:aws:s3:::chartbeat-images-${AWS::AccountId}/*
+              - Sid: Table
+                Effect: Allow
+                Action: [dynamodb:GetItem, dynamodb:PutItem, dynamodb:UpdateItem, dynamodb:DeleteItem, dynamodb:Query, dynamodb:Scan]
+                Resource: !Sub arn:aws:dynamodb:${AWS::Region}:${AWS::AccountId}:table/chartbeat-main
+              - Sid: Sockets
+                Effect: Allow
+                Action: execute-api:ManageConnections
+                Resource: !Sub arn:aws:execute-api:${AWS::Region}:${AWS::AccountId}:${WsApi}/prod/*/@connections/*
+              - Sid: Render
+                Effect: Allow
+                Action: lambda:InvokeFunction
+                Resource: !Sub arn:aws:lambda:${AWS::Region}:${AWS::AccountId}:function:chartbeat-render
+              - Sid: PairingAlerts
+                Effect: Allow
+                Action: sns:Publish
+                Resource: !Ref AlertsTopicArn
+              - Sid: Logs
+                Effect: Allow
+                Action: [logs:CreateLogStream, logs:PutLogEvents]
+                Resource: !Sub arn:aws:logs:${AWS::Region}:${AWS::AccountId}:log-group:/aws/lambda/chartbeat-api:*
+      Tags:
+        - { Key: project, Value: chartbeat }
+
+  McpRole:
+    Type: AWS::IAM::Role
+    Properties:
+      RoleName: chartbeat-mcp-fn
+      Path: /chartbeat-app/
+      PermissionsBoundary: !Sub arn:aws:iam::${AWS::AccountId}:policy/chartbeat-admin/chartbeat-boundary
+      AssumeRolePolicyDocument: *LambdaTrust
+      Policies:
+        - PolicyName: chartbeat-mcp
+          PolicyDocument:
+            Version: "2012-10-17"
+            Statement:
+              - Sid: Images
+                Effect: Allow
+                Action: [s3:GetObject, s3:PutObject, s3:DeleteObject, s3:PutObjectTagging]
+                Resource: !Sub arn:aws:s3:::chartbeat-images-${AWS::AccountId}/*
+              - Sid: Table
+                Effect: Allow
+                Action: [dynamodb:GetItem, dynamodb:PutItem, dynamodb:UpdateItem, dynamodb:DeleteItem, dynamodb:Query, dynamodb:Scan]
+                Resource: !Sub arn:aws:dynamodb:${AWS::Region}:${AWS::AccountId}:table/chartbeat-main
+              - Sid: Sockets
+                Effect: Allow
+                Action: execute-api:ManageConnections
+                Resource: !Sub arn:aws:execute-api:${AWS::Region}:${AWS::AccountId}:${WsApi}/prod/*/@connections/*
+              - Sid: Render
+                Effect: Allow
+                Action: lambda:InvokeFunction
+                Resource: !Sub arn:aws:lambda:${AWS::Region}:${AWS::AccountId}:function:chartbeat-render
+              - Sid: PairingAlerts
+                Effect: Allow
+                Action: sns:Publish
+                Resource: !Ref AlertsTopicArn
+              - Sid: KeyHashes
+                Effect: Allow
+                Action: ssm:GetParameter
+                Resource: !Sub arn:aws:ssm:${AWS::Region}:${AWS::AccountId}:parameter/chartbeat/keys/*
+              - Sid: Logs
+                Effect: Allow
+                Action: [logs:CreateLogStream, logs:PutLogEvents]
+                Resource: !Sub arn:aws:logs:${AWS::Region}:${AWS::AccountId}:log-group:/aws/lambda/chartbeat-mcp:*
+      Tags:
+        - { Key: project, Value: chartbeat }
+
+  WsRole:
+    Type: AWS::IAM::Role
+    Properties:
+      RoleName: chartbeat-ws-fn
+      Path: /chartbeat-app/
+      PermissionsBoundary: !Sub arn:aws:iam::${AWS::AccountId}:policy/chartbeat-admin/chartbeat-boundary
+      AssumeRolePolicyDocument: *LambdaTrust
+      Policies:
+        - PolicyName: chartbeat-ws
+          PolicyDocument:
+            Version: "2012-10-17"
+            Statement:
+              - Sid: Table
+                Effect: Allow
+                Action: [dynamodb:GetItem, dynamodb:PutItem, dynamodb:DeleteItem, dynamodb:Query]
+                Resource: !Sub arn:aws:dynamodb:${AWS::Region}:${AWS::AccountId}:table/chartbeat-main
+              - Sid: Logs
+                Effect: Allow
+                Action: [logs:CreateLogStream, logs:PutLogEvents]
+                Resource: !Sub arn:aws:logs:${AWS::Region}:${AWS::AccountId}:log-group:/aws/lambda/chartbeat-ws:*
+      Tags:
+        - { Key: project, Value: chartbeat }
+
+  AuthorizerRole:
+    Type: AWS::IAM::Role
+    Properties:
+      RoleName: chartbeat-authorizer-fn
+      Path: /chartbeat-app/
+      PermissionsBoundary: !Sub arn:aws:iam::${AWS::AccountId}:policy/chartbeat-admin/chartbeat-boundary
+      AssumeRolePolicyDocument: *LambdaTrust
+      Policies:
+        - PolicyName: chartbeat-authorizer
+          PolicyDocument:
+            Version: "2012-10-17"
+            Statement:
+              - Sid: KeyHashes
+                Effect: Allow
+                Action: ssm:GetParameter
+                Resource: !Sub arn:aws:ssm:${AWS::Region}:${AWS::AccountId}:parameter/chartbeat/keys/*
+              - Sid: ScreenTokenHashes
+                Effect: Allow
+                Action: dynamodb:GetItem
+                Resource: !Sub arn:aws:dynamodb:${AWS::Region}:${AWS::AccountId}:table/chartbeat-main
+              - Sid: Logs
+                Effect: Allow
+                Action: [logs:CreateLogStream, logs:PutLogEvents]
+                Resource: !Sub arn:aws:logs:${AWS::Region}:${AWS::AccountId}:log-group:/aws/lambda/chartbeat-authorizer:*
+      Tags:
+        - { Key: project, Value: chartbeat }
+
+  RenderRole:
+    Type: AWS::IAM::Role
+    Properties:
+      RoleName: chartbeat-render-fn
+      Path: /chartbeat-app/
+      PermissionsBoundary: !Sub arn:aws:iam::${AWS::AccountId}:policy/chartbeat-admin/chartbeat-boundary
+      AssumeRolePolicyDocument: *LambdaTrust
+      Policies:
+        - PolicyName: chartbeat-render
+          PolicyDocument:
+            Version: "2012-10-17"
+            Statement:
+              - Sid: Logs
+                Effect: Allow
+                Action: [logs:CreateLogStream, logs:PutLogEvents]
+                Resource: !Sub arn:aws:logs:${AWS::Region}:${AWS::AccountId}:log-group:/aws/lambda/chartbeat-render:*
+      Tags:
+        - { Key: project, Value: chartbeat }
+
+  # ---------------------------------------------------------------- log groups (14 days)
+  ApiLogs:
+    Type: AWS::Logs::LogGroup
+    Properties: { LogGroupName: /aws/lambda/chartbeat-api, RetentionInDays: 14, Tags: [{ Key: project, Value: chartbeat }] }
+  McpLogs:
+    Type: AWS::Logs::LogGroup
+    Properties: { LogGroupName: /aws/lambda/chartbeat-mcp, RetentionInDays: 14, Tags: [{ Key: project, Value: chartbeat }] }
+  WsLogs:
+    Type: AWS::Logs::LogGroup
+    Properties: { LogGroupName: /aws/lambda/chartbeat-ws, RetentionInDays: 14, Tags: [{ Key: project, Value: chartbeat }] }
+  AuthorizerLogs:
+    Type: AWS::Logs::LogGroup
+    Properties: { LogGroupName: /aws/lambda/chartbeat-authorizer, RetentionInDays: 14, Tags: [{ Key: project, Value: chartbeat }] }
+  RenderLogs:
+    Type: AWS::Logs::LogGroup
+    Properties: { LogGroupName: /aws/lambda/chartbeat-render, RetentionInDays: 14, Tags: [{ Key: project, Value: chartbeat }] }
+  HttpAccessLogs:
+    Type: AWS::Logs::LogGroup
+    Properties: { LogGroupName: /chartbeat/api-access, RetentionInDays: 14, Tags: [{ Key: project, Value: chartbeat }] }
+  McpAccessLogs:
+    Type: AWS::Logs::LogGroup
+    Properties: { LogGroupName: /chartbeat/mcp-access, RetentionInDays: 14, Tags: [{ Key: project, Value: chartbeat }] }
+
+  # ---------------------------------------------------------------- functions (built by `npm run build` into dist/)
+  ApiFunction:
+    Type: AWS::Serverless::Function
+    DependsOn: ApiLogs
+    Properties:
+      FunctionName: chartbeat-api
+      Description: chartbeat HTTP API (api.<domain>)
+      CodeUri: dist/api
+      Role: !GetAtt ApiRole.Arn
+      MemorySize: 1024
+      Timeout: 15
+      ReservedConcurrentExecutions: 5
+      Environment:
+        Variables: &AppEnv
+          TABLE_NAME: chartbeat-main
+          IMAGES_BUCKET: !Ref ImagesBucket
+          WS_ENDPOINT: !Sub https://${WsApi}.execute-api.${AWS::Region}.amazonaws.com/prod
+          RENDER_FUNCTION: chartbeat-render
+          ALERTS_TOPIC_ARN: !Ref AlertsTopicArn
+          KEY_PREFIX: /chartbeat/keys/
+          KEY_NAMES: tom,claude
+          PAIR_NUMBER_MAX_TRIES: !Ref PairNumberMaxTries
+          SCREEN_TOKEN_MAX_AGE_DAYS: !Ref ScreenTokenMaxAgeDays
+
+  McpFunction:
+    Type: AWS::Serverless::Function
+    DependsOn: McpLogs
+    Properties:
+      FunctionName: chartbeat-mcp
+      Description: chartbeat remote MCP server (mcp.<domain>/mcp)
+      CodeUri: dist/mcp
+      Role: !GetAtt McpRole.Arn
+      MemorySize: 1024
+      Timeout: 15
+      ReservedConcurrentExecutions: 2
+      Environment:
+        Variables: *AppEnv
+
+  WsFunction:
+    Type: AWS::Serverless::Function
+    DependsOn: WsLogs
+    Properties:
+      FunctionName: chartbeat-ws
+      Description: chartbeat WebSocket $connect, $disconnect and ping
+      CodeUri: dist/ws
+      Role: !GetAtt WsRole.Arn
+      MemorySize: 256
+      Timeout: 3
+      ReservedConcurrentExecutions: 5
+      Environment:
+        Variables:
+          TABLE_NAME: chartbeat-main
+          PAIR_NUMBER_MAX_TRIES: !Ref PairNumberMaxTries
+          SCREEN_TOKEN_MAX_AGE_DAYS: !Ref ScreenTokenMaxAgeDays
+
+  AuthorizerFunction:
+    Type: AWS::Serverless::Function
+    DependsOn: AuthorizerLogs
+    Properties:
+      FunctionName: chartbeat-authorizer
+      Description: chartbeat HTTP API authorizer (keys on sender routes, screen tokens on screen routes)
+      CodeUri: dist/authorizer
+      Role: !GetAtt AuthorizerRole.Arn
+      MemorySize: 256
+      Timeout: 3
+      ReservedConcurrentExecutions: 5
+      Environment:
+        Variables:
+          TABLE_NAME: chartbeat-main
+          KEY_PREFIX: /chartbeat/keys/
+          KEY_NAMES: tom,claude
+          SCREEN_TOKEN_MAX_AGE_DAYS: !Ref ScreenTokenMaxAgeDays
+
+  RenderFunction:
+    Type: AWS::Serverless::Function
+    DependsOn: RenderLogs
+    Properties:
+      FunctionName: chartbeat-render
+      Description: chartbeat Markdown and HTML to PNG (invoked only by chartbeat-api and chartbeat-mcp)
+      CodeUri: dist/render
+      Role: !GetAtt RenderRole.Arn
+      MemorySize: 1024
+      Timeout: 10
+      ReservedConcurrentExecutions: 2
+
+  # ---------------------------------------------------------------- HTTP API (api.<domain>)
+  HttpApi:
+    Type: AWS::ApiGatewayV2::Api
+    Properties:
+      Name: chartbeat-api
+      ProtocolType: HTTP
+      DisableExecuteApiEndpoint: false
+      CorsConfiguration:
+        AllowOrigins: [!Sub "https://screen.${DomainName}"]
+        AllowMethods: [GET, POST]
+        AllowHeaders: [authorization, content-type]
+        MaxAge: 600
+      Tags:
+        project: chartbeat
+
+  HttpAuthorizer:
+    Type: AWS::ApiGatewayV2::Authorizer
+    Properties:
+      ApiId: !Ref HttpApi
+      Name: chartbeat-authorizer
+      AuthorizerType: REQUEST
+      AuthorizerPayloadFormatVersion: "2.0"
+      EnableSimpleResponses: true
+      AuthorizerResultTtlInSeconds: 300
+      IdentitySource: [$request.header.Authorization, $context.routeKey]
+      AuthorizerUri: !Sub arn:aws:apigateway:${AWS::Region}:lambda:path/2015-03-31/functions/${AuthorizerFunction.Arn}/invocations
+
+  HttpIntegration:
+    Type: AWS::ApiGatewayV2::Integration
+    Properties:
+      ApiId: !Ref HttpApi
+      IntegrationType: AWS_PROXY
+      IntegrationUri: !GetAtt ApiFunction.Arn
+      PayloadFormatVersion: "2.0"
+      TimeoutInMillis: 15000
+
+  # Screen routes take a screen token; every other /v1 route takes a key. The authorizer tells them apart by route key.
+  RouteScreenGet:
+    Type: AWS::ApiGatewayV2::Route
+    Properties: { ApiId: !Ref HttpApi, RouteKey: "GET /v1/screen/{proxy+}", AuthorizationType: CUSTOM, AuthorizerId: !Ref HttpAuthorizer, Target: !Sub "integrations/${HttpIntegration}" }
+  RouteScreenPost:
+    Type: AWS::ApiGatewayV2::Route
+    Properties: { ApiId: !Ref HttpApi, RouteKey: "POST /v1/screen/{proxy+}", AuthorizationType: CUSTOM, AuthorizerId: !Ref HttpAuthorizer, Target: !Sub "integrations/${HttpIntegration}" }
+  RouteSenderGet:
+    Type: AWS::ApiGatewayV2::Route
+    Properties: { ApiId: !Ref HttpApi, RouteKey: "GET /v1/{proxy+}", AuthorizationType: CUSTOM, AuthorizerId: !Ref HttpAuthorizer, Target: !Sub "integrations/${HttpIntegration}" }
+  RouteSenderPost:
+    Type: AWS::ApiGatewayV2::Route
+    Properties: { ApiId: !Ref HttpApi, RouteKey: "POST /v1/{proxy+}", AuthorizationType: CUSTOM, AuthorizerId: !Ref HttpAuthorizer, Target: !Sub "integrations/${HttpIntegration}" }
+  RouteSenderPut:
+    Type: AWS::ApiGatewayV2::Route
+    Properties: { ApiId: !Ref HttpApi, RouteKey: "PUT /v1/{proxy+}", AuthorizationType: CUSTOM, AuthorizerId: !Ref HttpAuthorizer, Target: !Sub "integrations/${HttpIntegration}" }
+  RouteSenderPatch:
+    Type: AWS::ApiGatewayV2::Route
+    Properties: { ApiId: !Ref HttpApi, RouteKey: "PATCH /v1/{proxy+}", AuthorizationType: CUSTOM, AuthorizerId: !Ref HttpAuthorizer, Target: !Sub "integrations/${HttpIntegration}" }
+  RouteSenderDelete:
+    Type: AWS::ApiGatewayV2::Route
+    Properties: { ApiId: !Ref HttpApi, RouteKey: "DELETE /v1/{proxy+}", AuthorizationType: CUSTOM, AuthorizerId: !Ref HttpAuthorizer, Target: !Sub "integrations/${HttpIntegration}" }
+  # The two pairing calls a new screen makes need no credential.
+  RoutePairStart:
+    Type: AWS::ApiGatewayV2::Route
+    Properties: { ApiId: !Ref HttpApi, RouteKey: "POST /v1/pair/start", AuthorizationType: NONE, Target: !Sub "integrations/${HttpIntegration}" }
+  RoutePairPoll:
+    Type: AWS::ApiGatewayV2::Route
+    Properties: { ApiId: !Ref HttpApi, RouteKey: "POST /v1/pair/poll", AuthorizationType: NONE, Target: !Sub "integrations/${HttpIntegration}" }
+
+  HttpStage:
+    Type: AWS::ApiGatewayV2::Stage
+    Properties:
+      ApiId: !Ref HttpApi
+      StageName: $default
+      AutoDeploy: true
+      DefaultRouteSettings:
+        ThrottlingRateLimit: 5
+        ThrottlingBurstLimit: 10
+      AccessLogSettings:
+        DestinationArn: !GetAtt HttpAccessLogs.Arn
+        Format: '{"time":"$context.requestTime","ip":"$context.identity.sourceIp","route":"$context.routeKey","status":"$context.status","error":"$context.authorizer.error","latency":"$context.responseLatency"}'
+      Tags:
+        project: chartbeat
+
+  ApiInvokePermission:
+    Type: AWS::Lambda::Permission
+    Properties:
+      FunctionName: !Ref ApiFunction
+      Action: lambda:InvokeFunction
+      Principal: apigateway.amazonaws.com
+      SourceArn: !Sub arn:aws:execute-api:${AWS::Region}:${AWS::AccountId}:${HttpApi}/*
+
+  AuthorizerInvokePermission:
+    Type: AWS::Lambda::Permission
+    Properties:
+      FunctionName: !Ref AuthorizerFunction
+      Action: lambda:InvokeFunction
+      Principal: apigateway.amazonaws.com
+      SourceArn: !Sub arn:aws:execute-api:${AWS::Region}:${AWS::AccountId}:${HttpApi}/authorizers/${HttpAuthorizer}
+
+  # ---------------------------------------------------------------- MCP API (mcp.<domain>/mcp); the function checks the key itself
+  McpApi:
+    Type: AWS::ApiGatewayV2::Api
+    Properties:
+      Name: chartbeat-mcp
+      ProtocolType: HTTP
+      Tags:
+        project: chartbeat
+
+  McpIntegration:
+    Type: AWS::ApiGatewayV2::Integration
+    Properties:
+      ApiId: !Ref McpApi
+      IntegrationType: AWS_PROXY
+      IntegrationUri: !GetAtt McpFunction.Arn
+      PayloadFormatVersion: "2.0"
+      TimeoutInMillis: 15000
+
+  McpRoute:
+    Type: AWS::ApiGatewayV2::Route
+    Properties: { ApiId: !Ref McpApi, RouteKey: "ANY /mcp", AuthorizationType: NONE, Target: !Sub "integrations/${McpIntegration}" }
+
+  McpStage:
+    Type: AWS::ApiGatewayV2::Stage
+    Properties:
+      ApiId: !Ref McpApi
+      StageName: $default
+      AutoDeploy: true
+      DefaultRouteSettings:
+        ThrottlingRateLimit: 2
+        ThrottlingBurstLimit: 5
+      AccessLogSettings:
+        DestinationArn: !GetAtt McpAccessLogs.Arn
+        Format: '{"time":"$context.requestTime","ip":"$context.identity.sourceIp","route":"$context.routeKey","status":"$context.status","latency":"$context.responseLatency"}'
+      Tags:
+        project: chartbeat
+
+  McpInvokePermission:
+    Type: AWS::Lambda::Permission
+    Properties:
+      FunctionName: !Ref McpFunction
+      Action: lambda:InvokeFunction
+      Principal: apigateway.amazonaws.com
+      SourceArn: !Sub arn:aws:execute-api:${AWS::Region}:${AWS::AccountId}:${McpApi}/*
+
+  # ---------------------------------------------------------------- WebSocket API (ws.<domain>)
+  WsApi:
+    Type: AWS::ApiGatewayV2::Api
+    Properties:
+      Name: chartbeat-ws
+      ProtocolType: WEBSOCKET
+      RouteSelectionExpression: $request.body.action
+      Tags:
+        project: chartbeat
+
+  WsIntegration:
+    Type: AWS::ApiGatewayV2::Integration
+    Properties:
+      ApiId: !Ref WsApi
+      IntegrationType: AWS_PROXY
+      IntegrationUri: !Sub arn:aws:apigateway:${AWS::Region}:lambda:path/2015-03-31/functions/${WsFunction.Arn}/invocations
+
+  WsConnectRoute:
+    Type: AWS::ApiGatewayV2::Route
+    Properties: { ApiId: !Ref WsApi, RouteKey: $connect, AuthorizationType: NONE, Target: !Sub "integrations/${WsIntegration}" }
+  WsDisconnectRoute:
+    Type: AWS::ApiGatewayV2::Route
+    Properties: { ApiId: !Ref WsApi, RouteKey: $disconnect, AuthorizationType: NONE, Target: !Sub "integrations/${WsIntegration}" }
+  WsPingRoute:
+    Type: AWS::ApiGatewayV2::Route
+    Properties: { ApiId: !Ref WsApi, RouteKey: ping, AuthorizationType: NONE, Target: !Sub "integrations/${WsIntegration}" }
+
+  WsDeployment:
+    Type: AWS::ApiGatewayV2::Deployment
+    DependsOn: [WsConnectRoute, WsDisconnectRoute, WsPingRoute]
+    Properties:
+      ApiId: !Ref WsApi
+
+  WsStage:
+    Type: AWS::ApiGatewayV2::Stage
+    Properties:
+      ApiId: !Ref WsApi
+      StageName: prod
+      DeploymentId: !Ref WsDeployment
+      DefaultRouteSettings:
+        ThrottlingRateLimit: 5
+        ThrottlingBurstLimit: 10
+      Tags:
+        project: chartbeat
+
+  WsInvokePermission:
+    Type: AWS::Lambda::Permission
+    Properties:
+      FunctionName: !Ref WsFunction
+      Action: lambda:InvokeFunction
+      Principal: apigateway.amazonaws.com
+      SourceArn: !Sub arn:aws:execute-api:${AWS::Region}:${AWS::AccountId}:${WsApi}/*
+
+  # ---------------------------------------------------------------- certificate, custom domains and DNS
+  Certificate:
+    Type: AWS::CertificateManager::Certificate
+    Properties:
+      DomainName: !Sub api.${DomainName}
+      SubjectAlternativeNames:
+        - !Sub ws.${DomainName}
+        - !Sub mcp.${DomainName}
+        - !Sub screen.${DomainName}
+      ValidationMethod: DNS
+      DomainValidationOptions: !If
+        - HasZone
+        - - { DomainName: !Sub "api.${DomainName}", HostedZoneId: !Ref HostedZoneId }
+          - { DomainName: !Sub "ws.${DomainName}", HostedZoneId: !Ref HostedZoneId }
+          - { DomainName: !Sub "mcp.${DomainName}", HostedZoneId: !Ref HostedZoneId }
+          - { DomainName: !Sub "screen.${DomainName}", HostedZoneId: !Ref HostedZoneId }
+        - !Ref AWS::NoValue
+      Tags:
+        - { Key: project, Value: chartbeat }
+
+  ApiDomain:
+    Type: AWS::ApiGatewayV2::DomainName
+    Properties:
+      DomainName: !Sub api.${DomainName}
+      DomainNameConfigurations: [{ CertificateArn: !Ref Certificate, EndpointType: REGIONAL, SecurityPolicy: TLS_1_2 }]
+      Tags: { project: chartbeat }
+  McpDomain:
+    Type: AWS::ApiGatewayV2::DomainName
+    Properties:
+      DomainName: !Sub mcp.${DomainName}
+      DomainNameConfigurations: [{ CertificateArn: !Ref Certificate, EndpointType: REGIONAL, SecurityPolicy: TLS_1_2 }]
+      Tags: { project: chartbeat }
+  WsDomain:
+    Type: AWS::ApiGatewayV2::DomainName
+    Properties:
+      DomainName: !Sub ws.${DomainName}
+      DomainNameConfigurations: [{ CertificateArn: !Ref Certificate, EndpointType: REGIONAL, SecurityPolicy: TLS_1_2 }]
+      Tags: { project: chartbeat }
+
+  ApiMapping:
+    Type: AWS::ApiGatewayV2::ApiMapping
+    DependsOn: HttpStage
+    Properties: { ApiId: !Ref HttpApi, DomainName: !Ref ApiDomain, Stage: $default }
+  McpMapping:
+    Type: AWS::ApiGatewayV2::ApiMapping
+    DependsOn: McpStage
+    Properties: { ApiId: !Ref McpApi, DomainName: !Ref McpDomain, Stage: $default }
+  WsMapping:
+    Type: AWS::ApiGatewayV2::ApiMapping
+    Properties: { ApiId: !Ref WsApi, DomainName: !Ref WsDomain, Stage: !Ref WsStage }
+
+  # One record per resource: the exec role's DNS rights match every record in a change (ForAllValues).
+  # API Gateway custom domains here are IPv4 only, so api, ws and mcp get A records; screen (CloudFront) also gets AAAA.
+  ApiRecordA:
+    Type: AWS::Route53::RecordSet
+    Condition: HasZone
+    Properties: { HostedZoneId: !Ref HostedZoneId, Name: !Sub "api.${DomainName}", Type: A, AliasTarget: { DNSName: !GetAtt ApiDomain.RegionalDomainName, HostedZoneId: !GetAtt ApiDomain.RegionalHostedZoneId } }
+  McpRecordA:
+    Type: AWS::Route53::RecordSet
+    Condition: HasZone
+    Properties: { HostedZoneId: !Ref HostedZoneId, Name: !Sub "mcp.${DomainName}", Type: A, AliasTarget: { DNSName: !GetAtt McpDomain.RegionalDomainName, HostedZoneId: !GetAtt McpDomain.RegionalHostedZoneId } }
+  WsRecordA:
+    Type: AWS::Route53::RecordSet
+    Condition: HasZone
+    Properties: { HostedZoneId: !Ref HostedZoneId, Name: !Sub "ws.${DomainName}", Type: A, AliasTarget: { DNSName: !GetAtt WsDomain.RegionalDomainName, HostedZoneId: !GetAtt WsDomain.RegionalHostedZoneId } }
+  ScreenRecordA:
+    Type: AWS::Route53::RecordSet
+    Condition: HasZone
+    Properties: { HostedZoneId: !Ref HostedZoneId, Name: !Sub "screen.${DomainName}", Type: A, AliasTarget: { DNSName: !GetAtt ScreenDistribution.DomainName, HostedZoneId: !FindInMap [Fixed, CloudFront, HostedZoneId] } }
+  ScreenRecordAAAA:
+    Type: AWS::Route53::RecordSet
+    Condition: HasZone
+    Properties: { HostedZoneId: !Ref HostedZoneId, Name: !Sub "screen.${DomainName}", Type: AAAA, AliasTarget: { DNSName: !GetAtt ScreenDistribution.DomainName, HostedZoneId: !FindInMap [Fixed, CloudFront, HostedZoneId] } }
+
+  # ---------------------------------------------------------------- screen web app (screen.<domain>)
+  WebOac:
+    Type: AWS::CloudFront::OriginAccessControl
+    Properties:
+      OriginAccessControlConfig:
+        Name: chartbeat-web
+        OriginAccessControlOriginType: s3
+        SigningBehavior: always
+        SigningProtocol: sigv4
+
+  ScreenDistribution:
+    Type: AWS::CloudFront::Distribution
+    Properties:
+      DistributionConfig:
+        Comment: chartbeat screen web app
+        Enabled: true
+        Aliases: [!Sub "screen.${DomainName}"]
+        DefaultRootObject: index.html
+        HttpVersion: http2and3
+        IPV6Enabled: true
+        PriceClass: PriceClass_100
+        ViewerCertificate:
+          AcmCertificateArn: !Ref Certificate
+          SslSupportMethod: sni-only
+          MinimumProtocolVersion: TLSv1.2_2021
+        Origins:
+          - Id: web
+            DomainName: !GetAtt WebBucket.RegionalDomainName
+            OriginAccessControlId: !GetAtt WebOac.Id
+            S3OriginConfig:
+              OriginAccessIdentity: ""
+        DefaultCacheBehavior:
+          TargetOriginId: web
+          ViewerProtocolPolicy: redirect-to-https
+          AllowedMethods: [GET, HEAD]
+          CachedMethods: [GET, HEAD]
+          Compress: true
+          CachePolicyId: !FindInMap [Fixed, CloudFront, CachingOptimized]
+        WebACLId: !If [HasWebAcl, !Ref ScreenWebAclArn, !Ref AWS::NoValue]
+      Tags:
+        - { Key: project, Value: chartbeat }
+
+  # ---------------------------------------------------------------- alarms (to the chartbeat-alerts topic)
+  LambdaThrottlesAlarm:
+    Type: AWS::CloudWatch::Alarm
+    Properties:
+      AlarmName: chartbeat-lambda-throttles
+      AlarmDescription: A chartbeat function was throttled in each of the last 15 minutes.
+      ComparisonOperator: GreaterThanThreshold
+      Threshold: 0
+      EvaluationPeriods: 3
+      DatapointsToAlarm: 3
+      TreatMissingData: notBreaching
+      AlarmActions: [!Ref AlertsTopicArn]
+      Metrics:
+        - Id: total
+          Expression: api + mcp + ws + auth + render
+          Label: chartbeat throttles
+        - { Id: api, ReturnData: false, MetricStat: { Metric: { Namespace: AWS/Lambda, MetricName: Throttles, Dimensions: [{ Name: FunctionName, Value: chartbeat-api }] }, Period: 300, Stat: Sum } }
+        - { Id: mcp, ReturnData: false, MetricStat: { Metric: { Namespace: AWS/Lambda, MetricName: Throttles, Dimensions: [{ Name: FunctionName, Value: chartbeat-mcp }] }, Period: 300, Stat: Sum } }
+        - { Id: ws, ReturnData: false, MetricStat: { Metric: { Namespace: AWS/Lambda, MetricName: Throttles, Dimensions: [{ Name: FunctionName, Value: chartbeat-ws }] }, Period: 300, Stat: Sum } }
+        - { Id: auth, ReturnData: false, MetricStat: { Metric: { Namespace: AWS/Lambda, MetricName: Throttles, Dimensions: [{ Name: FunctionName, Value: chartbeat-authorizer }] }, Period: 300, Stat: Sum } }
+        - { Id: render, ReturnData: false, MetricStat: { Metric: { Namespace: AWS/Lambda, MetricName: Throttles, Dimensions: [{ Name: FunctionName, Value: chartbeat-render }] }, Period: 300, Stat: Sum } }
+      Tags:
+        - { Key: project, Value: chartbeat }
+
+  LambdaErrorsAlarm:
+    Type: AWS::CloudWatch::Alarm
+    Properties:
+      AlarmName: chartbeat-lambda-errors
+      AlarmDescription: More than 10 chartbeat function errors in 5 minutes.
+      ComparisonOperator: GreaterThanThreshold
+      Threshold: 10
+      EvaluationPeriods: 1
+      TreatMissingData: notBreaching
+      AlarmActions: [!Ref AlertsTopicArn]
+      Metrics:
+        - Id: total
+          Expression: api + mcp + ws + auth + render
+          Label: chartbeat errors
+        - { Id: api, ReturnData: false, MetricStat: { Metric: { Namespace: AWS/Lambda, MetricName: Errors, Dimensions: [{ Name: FunctionName, Value: chartbeat-api }] }, Period: 300, Stat: Sum } }
+        - { Id: mcp, ReturnData: false, MetricStat: { Metric: { Namespace: AWS/Lambda, MetricName: Errors, Dimensions: [{ Name: FunctionName, Value: chartbeat-mcp }] }, Period: 300, Stat: Sum } }
+        - { Id: ws, ReturnData: false, MetricStat: { Metric: { Namespace: AWS/Lambda, MetricName: Errors, Dimensions: [{ Name: FunctionName, Value: chartbeat-ws }] }, Period: 300, Stat: Sum } }
+        - { Id: auth, ReturnData: false, MetricStat: { Metric: { Namespace: AWS/Lambda, MetricName: Errors, Dimensions: [{ Name: FunctionName, Value: chartbeat-authorizer }] }, Period: 300, Stat: Sum } }
+        - { Id: render, ReturnData: false, MetricStat: { Metric: { Namespace: AWS/Lambda, MetricName: Errors, Dimensions: [{ Name: FunctionName, Value: chartbeat-render }] }, Period: 300, Stat: Sum } }
+      Tags:
+        - { Key: project, Value: chartbeat }
+
+  HttpCountAlarm:
+    Type: AWS::CloudWatch::Alarm
+    Properties:
+      AlarmName: chartbeat-api-requests
+      AlarmDescription: More than 5,000 HTTP API requests in an hour.
+      Namespace: AWS/ApiGateway
+      MetricName: Count
+      Dimensions: [{ Name: ApiId, Value: !Ref HttpApi }, { Name: Stage, Value: $default }]
+      Statistic: Sum
+      Period: 3600
+      EvaluationPeriods: 1
+      Threshold: 5000
+      ComparisonOperator: GreaterThanThreshold
+      TreatMissingData: notBreaching
+      AlarmActions: [!Ref AlertsTopicArn]
+      Tags:
+        - { Key: project, Value: chartbeat }
+
+  Http4xxAlarm:
+    Type: AWS::CloudWatch::Alarm
+    Properties:
+      AlarmName: chartbeat-api-4xx
+      AlarmDescription: More than 200 HTTP API 4xx answers in an hour (someone trying keys?).
+      Namespace: AWS/ApiGateway
+      MetricName: 4xx
+      Dimensions: [{ Name: ApiId, Value: !Ref HttpApi }, { Name: Stage, Value: $default }]
+      Statistic: Sum
+      Period: 3600
+      EvaluationPeriods: 1
+      Threshold: 200
+      ComparisonOperator: GreaterThanThreshold
+      TreatMissingData: notBreaching
+      AlarmActions: [!Ref AlertsTopicArn]
+      Tags:
+        - { Key: project, Value: chartbeat }
+
+  Mcp4xxAlarm:
+    Type: AWS::CloudWatch::Alarm
+    Properties:
+      AlarmName: chartbeat-mcp-4xx
+      AlarmDescription: More than 100 MCP API 4xx answers in an hour.
+      Namespace: AWS/ApiGateway
+      MetricName: 4xx
+      Dimensions: [{ Name: ApiId, Value: !Ref McpApi }, { Name: Stage, Value: $default }]
+      Statistic: Sum
+      Period: 3600
+      EvaluationPeriods: 1
+      Threshold: 100
+      ComparisonOperator: GreaterThanThreshold
+      TreatMissingData: notBreaching
+      AlarmActions: [!Ref AlertsTopicArn]
+      Tags:
+        - { Key: project, Value: chartbeat }
+
+  WsConnectAlarm:
+    Type: AWS::CloudWatch::Alarm
+    Properties:
+      AlarmName: chartbeat-ws-connects
+      AlarmDescription: More than 50 WebSocket connections opened in an hour.
+      Namespace: AWS/ApiGateway
+      MetricName: ConnectCount
+      Dimensions: [{ Name: ApiId, Value: !Ref WsApi }, { Name: Stage, Value: prod }]
+      Statistic: Sum
+      Period: 3600
+      EvaluationPeriods: 1
+      Threshold: 50
+      ComparisonOperator: GreaterThanThreshold
+      TreatMissingData: notBreaching
+      AlarmActions: [!Ref AlertsTopicArn]
+      Tags:
+        - { Key: project, Value: chartbeat }
+
+  ScreenRequestsAlarm:
+    Type: AWS::CloudWatch::Alarm
+    Properties:
+      AlarmName: chartbeat-screen-requests
+      AlarmDescription: More than 20,000 requests to screen.<domain> in an hour.
+      Namespace: AWS/CloudFront
+      MetricName: Requests
+      Dimensions: [{ Name: DistributionId, Value: !Ref ScreenDistribution }, { Name: Region, Value: Global }]
+      Statistic: Sum
+      Period: 3600
+      EvaluationPeriods: 1
+      Threshold: 20000
+      ComparisonOperator: GreaterThanThreshold
+      TreatMissingData: notBreaching
+      AlarmActions: [!Ref AlertsTopicArn]
+      Tags:
+        - { Key: project, Value: chartbeat }
+
+Outputs:
+  ApiUrl:
+    Value: !Sub https://api.${DomainName}/v1
+  WsUrl:
+    Value: !Sub wss://ws.${DomainName}
+  McpUrl:
+    Value: !Sub https://mcp.${DomainName}/mcp
+  ScreenUrl:
+    Value: !Sub https://screen.${DomainName}
+  ApiDnsTarget:
+    Description: Point api.<domain> here if DNS is not in Route 53.
+    Value: !GetAtt ApiDomain.RegionalDomainName
+  WsDnsTarget:
+    Description: Point ws.<domain> here if DNS is not in Route 53.
+    Value: !GetAtt WsDomain.RegionalDomainName
+  McpDnsTarget:
+    Description: Point mcp.<domain> here if DNS is not in Route 53.
+    Value: !GetAtt McpDomain.RegionalDomainName
+  ScreenDnsTarget:
+    Description: Point screen.<domain> here if DNS is not in Route 53.
+    Value: !GetAtt ScreenDistribution.DomainName
+  ScreenDistributionId:
+    Value: !Ref ScreenDistribution
+  WebBucketName:
+    Value: !Ref WebBucket
+  ImagesBucketName:
+    Value: !Ref ImagesBucket
+  WsApiId:
+    Value: !Ref WsApi

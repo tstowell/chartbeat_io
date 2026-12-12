@@ -1,0 +1,1 @@
+{"source": ["aws.lambda"], "detail-type": ["AWS API Call via CloudTrail"], "detail": {"eventName": [{"prefix": "UpdateFunctionCode"}, {"prefix": "UpdateFunctionConfiguration"}, {"prefix": "AddPermission"}, {"prefix": "CreateFunctionUrlConfig"}], "requestParameters": {"functionName": [{"wildcard": "*chartbeat-*"}]}}}

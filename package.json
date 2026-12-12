@@ -1,0 +1,39 @@
+{
+  "name": "chartbeat",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Push images and Markdown to your own screens (chartbeat.io)",
+  "type": "module",
+  "engines": {
+    "node": ">=22.18"
+  },
+  "scripts": {
+    "build": "node scripts/build.mjs",
+    "build:web": "node scripts/build-web.mjs",
+    "typecheck": "tsc --noEmit -p .",
+    "test": "node --test --test-reporter=spec 'test/**/*.test.ts'",
+    "test:cli": "python3 -m unittest discover -s chartbeat-cli/tests -v",
+    "mock": "node scripts/mock-server.ts"
+  },
+  "dependencies": {
+    "@aws-sdk/client-apigatewaymanagementapi": "3.1189.0",
+    "@aws-sdk/client-dynamodb": "3.1189.0",
+    "@aws-sdk/client-lambda": "3.1189.0",
+    "@aws-sdk/client-s3": "3.1189.0",
+    "@aws-sdk/client-sns": "3.1189.0",
+    "@aws-sdk/client-ssm": "3.1189.0",
+    "@aws-sdk/lib-dynamodb": "3.1189.0",
+    "@aws-sdk/s3-request-presigner": "3.1189.0",
+    "@resvg/resvg-js": "2.6.2",
+    "marked": "18.4.1",
+    "satori": "0.64.3",
+    "sharp": "0.35.6"
+  },
+  "devDependencies": {
+    "@fontsource/inter": "5.3.1",
+    "@fontsource/jetbrains-mono": "5.3.1",
+    "@types/node": "22.20.8",
+    "esbuild": "0.28.2",
+    "typescript": "5.9.3"
+  }
+}

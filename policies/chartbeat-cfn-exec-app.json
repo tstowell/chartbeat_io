@@ -1,0 +1,15 @@
+{"Version": "2012-10-17", "Statement": [
+  {"Sid": "StayInRegion", "Effect": "Deny", "NotAction": ["iam:*", "cloudfront:*", "route53:*", "sts:*", "wafv2:*"], "Resource": "*", "Condition": {"StringNotEquals": {"aws:RequestedRegion": "<REGION>"}}},
+  {"Sid": "TagOnCreate", "Effect": "Deny", "Action": ["lambda:CreateFunction", "dynamodb:CreateTable"], "Resource": "*", "Condition": {"StringNotEquals": {"aws:RequestTag/project": "chartbeat"}}},
+  {"Sid": "NoFunctionUrls", "Effect": "Deny", "Action": ["lambda:CreateFunctionUrlConfig", "lambda:UpdateFunctionUrlConfig"], "Resource": "*"},
+  {"Sid": "InvokeOnlyFromApiGateway", "Effect": "Deny", "Action": "lambda:AddPermission", "Resource": "*", "Condition": {"StringNotEquals": {"lambda:Principal": "apigateway.amazonaws.com"}}},
+  {"Sid": "Functions", "Effect": "Allow", "Action": "lambda:*", "Resource": "arn:aws:lambda:<REGION>:<ACCOUNT_ID>:function:chartbeat-*"},
+  {"Sid": "Table", "Effect": "Allow", "Action": "dynamodb:*", "Resource": "arn:aws:dynamodb:<REGION>:<ACCOUNT_ID>:table/chartbeat-*"},
+  {"Sid": "Buckets", "Effect": "Allow", "Action": "s3:*", "Resource": ["arn:aws:s3:::chartbeat-images-<ACCOUNT_ID>", "arn:aws:s3:::chartbeat-images-<ACCOUNT_ID>/*", "arn:aws:s3:::chartbeat-web-<ACCOUNT_ID>", "arn:aws:s3:::chartbeat-web-<ACCOUNT_ID>/*"]},
+  {"Sid": "ReadBuildFiles", "Effect": "Allow", "Action": "s3:GetObject", "Resource": "arn:aws:s3:::chartbeat-artifacts-<ACCOUNT_ID>/*"},
+  {"Sid": "CreateApis", "Effect": "Allow", "Action": "apigateway:POST", "Resource": ["arn:aws:apigateway:<REGION>::/apis", "arn:aws:apigateway:<REGION>::/domainnames"], "Condition": {"StringEquals": {"aws:RequestTag/project": "chartbeat"}}},
+  {"Sid": "ManageApis", "Effect": "Allow", "Action": ["apigateway:GET", "apigateway:POST", "apigateway:PUT", "apigateway:PATCH", "apigateway:DELETE"], "Resource": ["arn:aws:apigateway:<REGION>::/apis/*", "arn:aws:apigateway:<REGION>::/tags/*", "arn:aws:apigateway:<REGION>::/domainnames/*chartbeat.io", "arn:aws:apigateway:<REGION>::/domainnames/*chartbeat.io/*"]},
+  {"Sid": "Logs", "Effect": "Allow", "Action": "logs:*", "Resource": ["arn:aws:logs:<REGION>:<ACCOUNT_ID>:log-group:/aws/lambda/chartbeat-*", "arn:aws:logs:<REGION>:<ACCOUNT_ID>:log-group:/aws/lambda/chartbeat-*:*", "arn:aws:logs:<REGION>:<ACCOUNT_ID>:log-group:/chartbeat/*", "arn:aws:logs:<REGION>:<ACCOUNT_ID>:log-group:/chartbeat/*:*"]},
+  {"Sid": "LogDelivery", "Effect": "Allow", "Action": ["logs:CreateLogDelivery", "logs:GetLogDelivery", "logs:UpdateLogDelivery", "logs:DeleteLogDelivery", "logs:ListLogDeliveries", "logs:PutResourcePolicy", "logs:DescribeResourcePolicies", "logs:DescribeLogGroups"], "Resource": "*"},
+  {"Sid": "Alarms", "Effect": "Allow", "Action": ["cloudwatch:PutMetricAlarm", "cloudwatch:DeleteAlarms", "cloudwatch:DescribeAlarms", "cloudwatch:TagResource"], "Resource": "arn:aws:cloudwatch:<REGION>:<ACCOUNT_ID>:alarm:chartbeat-*"}
+]}

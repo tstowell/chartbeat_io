@@ -1,0 +1,6 @@
+node_modules/
+dist/
+dist-web/
+.aws-sam/
+__pycache__/
+*.pyc

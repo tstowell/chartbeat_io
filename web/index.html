@@ -1,0 +1,39 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta http-equiv="Content-Security-Policy" content="__CSP__">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="referrer" content="no-referrer">
+<title>chartbeat screen</title>
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<div id="stage">
+  <img id="slideA" class="slide" alt="">
+  <img id="slideB" class="slide" alt="">
+  <div id="empty" class="center hidden"><div class="big">Nothing to show yet</div><div id="emptyRoom" class="small"></div></div>
+</div>
+<div id="takeover" class="hidden">
+  <img id="pushImg" alt="">
+  <div id="pushTitle"></div>
+  <div id="pushBar"><div id="pushFill"></div></div>
+</div>
+<div id="pairing" class="hidden">
+  <div class="center">
+    <div class="label">Pair this screen</div>
+    <div class="codeRow"><span id="pairCode"></span><span id="pairNumber"></span></div>
+    <div id="pairTell" class="small"></div>
+    <div id="pairRun" class="small mono"></div>
+    <div id="pairBar"><div id="pairFill"></div></div>
+    <div id="pairNote" class="small"></div>
+  </div>
+</div>
+<div id="message" class="center hidden"><div id="messageText" class="big"></div><div id="messageSub" class="small"></div></div>
+<div id="identify" class="center hidden"><div id="identifyName" class="huge"></div><div id="identifyRoom" class="big"></div></div>
+<div id="stale" class="hidden">stale</div>
+<div id="dot" title="connection"></div>
+<script src="config.js"></script>
+<script src="app.js"></script>
+</body>
+</html>

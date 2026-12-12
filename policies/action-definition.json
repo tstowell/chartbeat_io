@@ -1,0 +1,1 @@
+{"IamActionDefinition": {"PolicyArn": "arn:aws:iam::<ACCOUNT_ID>:policy/chartbeat-admin/chartbeat-spend-stop", "Roles": ["chartbeat-api-fn", "chartbeat-ws-fn", "chartbeat-authorizer-fn", "chartbeat-mcp-fn", "chartbeat-render-fn", "chartbeat-cfn-exec"]}}

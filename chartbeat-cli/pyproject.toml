@@ -1,0 +1,16 @@
+[build-system]
+requires = ["setuptools>=61"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "chartbeat"
+version = "1.0.0"
+description = "Push pictures, Markdown and HTML to chartbeat screens"
+requires-python = ">=3.8"
+dependencies = []
+
+[project.scripts]
+chartbeat = "chartbeat:main"
+
+[tool.setuptools]
+py-modules = ["chartbeat"]
