@@ -3,7 +3,7 @@ Transform: AWS::Serverless-2016-10-31
 Description: >
   chartbeat: push pictures, Markdown and HTML to screens. Every name starts with chartbeat-,
   everything taggable carries project=chartbeat, and the five app roles live under /chartbeat-app/
-  with the chartbeat-boundary permissions boundary. Deploy with step 12 of the README.
+  with the chartbeat-boundary permissions boundary. Deploy with step 12 of docs/install.md.
 
 Parameters:
   AlertsTopicArn:
