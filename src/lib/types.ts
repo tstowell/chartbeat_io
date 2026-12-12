@@ -42,7 +42,7 @@ export interface Renderer { render(req: RenderRequest): Promise<RenderResult> }
 export interface Alerts { publish(subject: string, message: string): Promise<void> }
 
 export interface Keys {
-  /** The sender keys' SHA-256 hashes, by sender name (tom, claude). Read fresh on every call. */
+  /** The sender keys' SHA-256 hashes, by sender name (owner, agent). Read fresh on every call. */
   hashes(): Promise<{ name: string; hash: string }[]>;
 }
 
@@ -66,4 +66,4 @@ export interface Deps {
 
 export type Principal =
   | { type: 'sender'; name: string }
-  | { type: 'screen'; name: string };
+  | { type: 'screen'; name: string; tokenId?: string };

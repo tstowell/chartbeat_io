@@ -1,14 +1,38 @@
 # chartbeat
 
-Push pictures, Markdown and HTML to the screens around the house, from the `chartbeat` command, from Claude through MCP, or from anything that can make an HTTPS call. Single user. Built from the design doc "push-to-screen display service" (the final version of Dec 11 to 12).
+Push pictures, Markdown and HTML to the screens around you (a TV, a Raspberry Pi on a spare monitor, a browser window) from a command, from an AI agent over MCP, or from anything that can make an HTTPS call. It runs serverless in your own AWS account, under your own domain, for a few dollars a month or less.
 
-Nothing here has been deployed. Every AWS step below is yours to run.
+It's built for one owner and their own agent, and it's built to be safe to drop into an AWS account you already use: everything it creates is fenced in, and a runaway bill stops itself. If you'd like to run your own, the setup walkthrough below takes you from an empty account to a working screen.
 
 ## Architecture
 
-Senders (the `chartbeat` command, Claude over MCP, or any HTTPS client) push to an API Gateway HTTP API or the MCP endpoint, Lambda functions store and render the content in DynamoDB and S3, and each screen's browser page gets it over a WebSocket. Alarms, change alerts and a budget with a spend stop send email to the owner.
+Senders (the `chartbeat` command, an agent over MCP, or any HTTPS client) push to an API Gateway HTTP API or the MCP endpoint, Lambda functions store and render the content in DynamoDB and S3, and each screen's browser page gets it over a WebSocket. Alarms, change alerts and a budget with a spend stop send email to the owner.
 
 See [docs/architecture.md](docs/architecture.md) for the diagrams.
+
+## How it keeps your AWS account safe
+
+chartbeat goes into an AWS account that may hold other things. The design assumes that any part of it could be misused, by a leaked key, a bug or a bad deploy, and limits how far that can reach.
+
+**Inside AWS**
+
+- **A permissions boundary on every app role.** The five Lambda roles live under `/chartbeat-app/` and carry the `chartbeat-boundary` policy, which caps what they can ever do, whatever policy is attached later. Even a template change can't hand a function more power than the boundary allows.
+- **Roles scoped to chartbeat's own resources.** Each function can reach only the table, buckets, keys and topic named `chartbeat-*`, never the rest of the account.
+- **A deploy that can't escape its lane.** Deploys run as `chartbeat-deployer`, which can only start CloudFormation with the `chartbeat-cfn-exec` role. That role can create only resources named or tagged `chartbeat`, can create roles only with the boundary attached, and can't touch other CloudFront distributions, certificates or DNS records. The key that starts a deploy (`chartbeat-launcher`) can do nothing but assume the deployer.
+- **The build never sees credentials.** The code is bundled inside a throwaway container that sees only the project folder, so a compromised npm package can't read your AWS keys.
+- **Throttles and reserved concurrency.** Every API has a request-rate limit and every function a fixed concurrency cap, so a flood of requests costs little and can't starve other Lambda functions in the account.
+- **A spend stop.** A $10 monthly budget filtered to the `project=chartbeat` tag emails you at 50%, 80% and 100%, and at 150% attaches a deny-all policy to every chartbeat role. The app stops, but nothing is deleted, and you lift it in one step.
+- **A cost cap on the screen site.** The screen page sits behind CloudFront's flat-rate Free plan and a WAF rate rule, so traffic to it can't run up a bill.
+- **Alerts for every change that matters.** Email goes out for every pairing and unpairing, any change to the keys, code, roles or policies, alarms on errors and traffic, and daily cost anomalies. A change you didn't make is the warning sign.
+
+**In the app**
+
+- **Keys stored only as hashes.** Parameter Store holds the SHA-256 of each sender key, never the key, and comparisons are constant-time. There are two keys, `owner` and `agent`, so either can be revoked without the other.
+- **Keys and screen tokens can't be swapped.** Sender keys work only on sender routes and screen tokens only on screen routes, checked by the authorizer and again in the handlers. A screen can read what it shows but can never push.
+- **Pairing that needs the screen in front of you.** A screen shows an 8-digit code and a two-digit number; both are needed, three wrong numbers end the pairing, and five unknown codes lock approval for 10 minutes.
+- **One-time WebSocket tickets.** A screen opens its socket with a ticket that lasts 60 seconds and works once, never with its long-lived token, so the token never appears in a URL or a log.
+- **A strict page.** The screen page has a tight Content-Security-Policy, sets only text and never HTML, and loads pictures only from short-lived presigned links to its own bucket.
+- **A renderer that stays offline.** Markdown and HTML are rendered without a browser and never fetch outside URLs. Uploaded pictures are fully decoded under a pixel cap and re-encoded, so a crafted file doesn't reach the screens.
 
 ## What's in the folder
 
@@ -19,7 +43,7 @@ See [docs/architecture.md](docs/architecture.md) for the diagrams.
 | `src/core/`, `src/lib/`, `src/render/` | Shared logic (pairing, pushes, dashboard, rooms, MCP tools), AWS adapters, and the Markdown/HTML to PNG renderer (Satori + resvg, no Chromium). |
 | `web/` | The static screen page served at `screen.<domain>`. |
 | `chartbeat-cli/` | The `chartbeat` command (`chartbeat.py`, Python 3.8+, standard library only) and its `pyproject.toml`. |
-| `policies/` | Every JSON file the walkthrough uses, copied from the design doc, plus `chartbeat-deployer-webfiles.json` (new, see Gaps). |
+| `policies/` | Every JSON file the walkthrough uses: the boundary, the deploy roles, the budget, the spend stop and the alert rules. |
 | `scripts/build.mjs` | `npm run build`: bundles each function with esbuild into `dist/<function>/`. |
 | `scripts/build-web.mjs` | `npm run build:web`: writes the screen page into `dist-web/` with your API and WebSocket addresses filled in. |
 | `scripts/mock-server.ts` | `npm run mock`: the whole API in memory on localhost, for trying the page and the command without AWS. |
@@ -32,21 +56,19 @@ Node 22 and Python 3.8+.
 ```bash
 npm ci
 npm run typecheck          # tsc, no output means clean
-npm test                   # 51 server tests (node --test)
-npm run test:cli           # 12 tests of the chartbeat command against the mock server
+npm test                   # 59 server tests (node --test)
+npm run test:cli           # 13 tests of the chartbeat command against the mock server
 npm run build              # dist/<function>/ for each function (x64 binaries on an x64 machine: build for real in step 12)
-npm run mock               # API on http://localhost:8787/v1, keys tom-test-key-0123456789abcdef and claude-test-key-0123456789abcdef
+npm run mock               # API on http://localhost:8787/v1, keys owner-test-key-0123456789abcdef and agent-test-key-0123456789abcdef
 ```
 
-With the mock running, `CHARTBEAT_URL=http://localhost:8787/v1 CHARTBEAT_KEY=tom-test-key-0123456789abcdef python3 chartbeat-cli/chartbeat.py screens` talks to it. `npm run mock -- --render` uses the real renderer instead of a placeholder picture.
+With the mock running, `CHARTBEAT_URL=http://localhost:8787/v1 CHARTBEAT_KEY=owner-test-key-0123456789abcdef python3 chartbeat-cli/chartbeat.py screens` talks to it. `npm run mock -- --render` uses the real renderer instead of a placeholder picture.
 
 To check the template: `pip install cfn-lint && cfn-lint template.yaml` (passes with no findings).
 
 ## Setup walkthrough
 
-This follows the design doc's walkthrough, steps 0 to 17. Steps 1 to 11, 13 and 14 are yours, signed in as an admin in your existing account, with the AWS CLI v2. Step 12 runs with the `chartbeat-deploy` profile, by you or Claude. Steps 15 to 17 need no admin rights except the spend-stop test. Step 2 starts the tag's clock: do steps 3 to 7 and 10 to 12 while it appears and activates (up to 48 hours); only steps 9 and 13 need it active.
-
-Changes from the doc are marked **Differs from the doc**. Where the doc and the code disagree, these steps follow the code.
+Steps 0 to 17 take you from an AWS account to working screens. Steps 1 to 11, 13 and 14 are run once, signed in as an admin in your account, with the AWS CLI v2. Step 12 runs with the `chartbeat-deploy` profile, by you or your agent. Steps 15 to 17 need no admin rights except the spend-stop test. Step 2 starts the tag's clock: do steps 3 to 7 and 10 to 12 while it appears and activates (up to 48 hours); only steps 9 and 13 need it active.
 
 Keep admin out of your default AWS profile. Sign in as admin for the setup steps with a short session (IAM Identity Center's `aws sso login`, or a role that needs MFA) and let it expire.
 
@@ -54,8 +76,10 @@ Keep admin out of your default AWS profile. Sign in as admin for the setup steps
 
 - Admin access to the account, the AWS CLI v2, and AWS SAM CLI for step 12.
 - Docker or Podman, for the credential-free build in step 12.
-- The email for alerts. **Differs from the doc:** the template only deploys in **us-east-1** (CloudFront needs its certificate there, and the template has one certificate for all four names). It refuses any other region.
-- Whether chartbeat.io's DNS is in Route 53, and if so its hosted zone ID (Route 53, Hosted zones). If it isn't, delete the three Dns statements from `chartbeat-cfn-exec-edge.json`.
+- An email address for alerts.
+- A domain you control. chartbeat uses four names under it: `api.`, `ws.`, `mcp.` and `screen.` (the examples below use `example.com`).
+- Whether that domain's DNS is in Route 53, and if so its hosted zone ID (Route 53, Hosted zones). If it isn't, delete the three Dns statements from `chartbeat-cfn-exec-edge.json`.
+- The region is **us-east-1**: CloudFront needs its certificate there, and the template uses one certificate for all four names, so it refuses any other region.
 - A CloudTrail trail that records management events. Most accounts already have one: `aws cloudtrail describe-trails`. The change alerts in step 10 need it.
 - Python 3.8 or newer on each machine that will run the chartbeat command (step 16).
 
@@ -65,16 +89,17 @@ Keep admin out of your default AWS profile. Sign in as admin for the setup steps
 export ACCT=$(aws sts get-caller-identity --query Account --output text)
 export REGION=us-east-1
 export EMAIL=you@example.com
+export DOMAIN=example.com
 aws sts get-caller-identity --query Arn --output text
 export LAUNCHER=arn:aws:iam::$ACCT:user/chartbeat-admin/chartbeat-launcher
 export ZONE=Z0123456789ABC
 mkdir -p ~/chartbeat-iam && cp policies/*.json ~/chartbeat-iam/ && cd ~/chartbeat-iam
-sed -i "s|<ACCOUNT_ID>|$ACCT|g; s|<REGION>|$REGION|g; s|<LAUNCHER_ARN>|$LAUNCHER|g; s|<ZONE_ID>|$ZONE|g; s|<EMAIL>|$EMAIL|g" *.json
+sed -i "s|<ACCOUNT_ID>|$ACCT|g; s|<REGION>|$REGION|g; s|<LAUNCHER_ARN>|$LAUNCHER|g; s|<ZONE_ID>|$ZONE|g; s|<EMAIL>|$EMAIL|g; s|<DOMAIN>|$DOMAIN|g" *.json
 grep -l '<' *.json
 for f in chartbeat-boundary.json chartbeat-cfn-exec-app.json chartbeat-cfn-exec-edge.json chartbeat-cfn-exec-iam.json chartbeat-deployer-policy.json chartbeat-deployer-webfiles.json chartbeat-launcher-policy.json chartbeat-spend-stop.json chartbeat-budget-action-policy.json; do echo $f; aws accessanalyzer validate-policy --policy-type IDENTITY_POLICY --policy-document file://$f --query 'findings[].[findingType,issueCode]' --output text; done
 ```
 
-Use your real email and hosted zone ID in place of the examples. The get-caller-identity line shows who you're signed in as; that's your admin identity, not LAUNCHER. LAUNCHER is the identity the deployer role will trust, the `chartbeat-launcher` user that step 6 creates. If you use IAM Identity Center instead, set LAUNCHER to the role ARN of a permission set that can only assume the deployer (`aws iam get-role --role-name ROLE --query Role.Arn` prints it).
+Use your own email, domain and hosted zone ID in place of the examples. The get-caller-identity line shows who you're signed in as; that's your admin identity, not LAUNCHER. LAUNCHER is the identity the deployer role will trust, the `chartbeat-launcher` user that step 6 creates. If you use IAM Identity Center instead, set LAUNCHER to the role ARN of a permission set that can only assume the deployer (`aws iam get-role --role-name ROLE --query Role.Arn` prints it).
 
 The JSON files are already saved for you in `policies/`. On a Mac, use `sed -i ''`. Check: grep prints only topic-policy.json (filled in at step 10), and no ERROR or SECURITY_WARNING lines appear. SUGGESTION lines are fine.
 
@@ -134,8 +159,8 @@ Then check the two fences on CloudFront and DNS. Tagging someone else's distribu
 
 ```bash
 aws iam simulate-principal-policy --policy-source-arn $EXEC --action-names cloudfront:TagResource --resource-arns arn:aws:cloudfront::$ACCT:distribution/EOTHEREXAMPLE --context-entries ContextKeyName=aws:ResourceTag/project,ContextKeyValues=other,ContextKeyType=string ContextKeyName=aws:RequestTag/project,ContextKeyValues=chartbeat,ContextKeyType=string --query 'EvaluationResults[].EvalDecision'
-aws iam simulate-principal-policy --policy-source-arn $EXEC --action-names route53:ChangeResourceRecordSets --resource-arns arn:aws:route53:::hostedzone/$ZONE --context-entries ContextKeyName=route53:ChangeResourceRecordSetsNormalizedRecordNames,ContextKeyValues=www.chartbeat.io,ContextKeyType=stringList ContextKeyName=route53:ChangeResourceRecordSetsRecordTypes,ContextKeyValues=A,ContextKeyType=stringList --query 'EvaluationResults[].EvalDecision'
-aws iam simulate-principal-policy --policy-source-arn $EXEC --action-names route53:ChangeResourceRecordSets --resource-arns arn:aws:route53:::hostedzone/$ZONE --context-entries ContextKeyName=route53:ChangeResourceRecordSetsNormalizedRecordNames,ContextKeyValues=api.chartbeat.io,ContextKeyType=stringList ContextKeyName=route53:ChangeResourceRecordSetsRecordTypes,ContextKeyValues=A,ContextKeyType=stringList --query 'EvaluationResults[].EvalDecision'
+aws iam simulate-principal-policy --policy-source-arn $EXEC --action-names route53:ChangeResourceRecordSets --resource-arns arn:aws:route53:::hostedzone/$ZONE --context-entries ContextKeyName=route53:ChangeResourceRecordSetsNormalizedRecordNames,ContextKeyValues=www.$DOMAIN,ContextKeyType=stringList ContextKeyName=route53:ChangeResourceRecordSetsRecordTypes,ContextKeyValues=A,ContextKeyType=stringList --query 'EvaluationResults[].EvalDecision'
+aws iam simulate-principal-policy --policy-source-arn $EXEC --action-names route53:ChangeResourceRecordSets --resource-arns arn:aws:route53:::hostedzone/$ZONE --context-entries ContextKeyName=route53:ChangeResourceRecordSetsNormalizedRecordNames,ContextKeyValues=api.$DOMAIN,ContextKeyType=stringList ContextKeyName=route53:ChangeResourceRecordSetsRecordTypes,ContextKeyValues=A,ContextKeyType=stringList --query 'EvaluationResults[].EvalDecision'
 ```
 
 Expect explicitDeny, implicitDeny, then allowed.
@@ -162,7 +187,7 @@ aws iam create-policy --policy-name chartbeat-deployer-webfiles --path /chartbea
 aws iam attach-role-policy --role-name chartbeat-deployer --policy-arn arn:aws:iam::$ACCT:policy/chartbeat-admin/chartbeat-deployer-webfiles
 ```
 
-**Differs from the doc:** the last two lines are new. The doc never says how the screen page's files reach their bucket, so the deployer gets one more small policy: write files to `chartbeat-web-ACCOUNT` and clear the CloudFront cache of chartbeat-tagged distributions. Nothing else.
+The last two lines give the deployer one small extra policy for publishing the screen page: write files to `chartbeat-web-ACCOUNT` and clear the CloudFront cache of chartbeat-tagged distributions. Nothing else.
 
 Put the access key from create-access-key in `~/.aws/credentials` as profile `chartbeat-launcher`, and add this to `~/.aws/config` with your account ID:
 
@@ -173,7 +198,7 @@ source_profile = chartbeat-launcher
 region = us-east-1
 ```
 
-Nothing admin goes in the default profile. The launcher needs no MFA code, so its key on disk is enough to deploy, though it can only assume the deployer. Keep it only on the machine you deploy from, with `chmod 600 ~/.aws/credentials`. Never put it in the project folder (the build container would see it), on the Pi or a screen, in the repo, or in a cloud environment's settings. When Claude deploys, it does so from that same machine.
+Nothing admin goes in the default profile. The launcher needs no MFA code, so its key on disk is enough to deploy, though it can only assume the deployer. Keep it only on the machine you deploy from, with `chmod 600 ~/.aws/credentials`. Never put it in the project folder (the build container would see it), on the Pi or a screen, in the repo, or in a cloud environment's settings. If an agent deploys for you, it does so from that same machine.
 
 If you use IAM Identity Center instead of the launcher user, skip the three user commands and point `source_profile` at the permission set's profile.
 
@@ -240,15 +265,15 @@ Test the key alert: run `aws ssm put-parameter --name /chartbeat/keys/alert-test
 ### Step 11: Store the API key hashes
 
 ```bash
-TOM_KEY=$(openssl rand -hex 32); CLAUDE_KEY=$(openssl rand -hex 32)
-echo "Tom: $TOM_KEY"; echo "Claude: $CLAUDE_KEY"
+OWNER_KEY=$(openssl rand -hex 32); AGENT_KEY=$(openssl rand -hex 32)
+echo "Owner: $OWNER_KEY"; echo "Agent: $AGENT_KEY"
 # save both in your password manager now; AWS only ever stores their hashes
-aws ssm put-parameter --name /chartbeat/keys/tom --type String --value "$(printf %s "$TOM_KEY" | sha256sum | cut -d' ' -f1)" --tags Key=project,Value=chartbeat
-aws ssm put-parameter --name /chartbeat/keys/claude --type String --value "$(printf %s "$CLAUDE_KEY" | sha256sum | cut -d' ' -f1)" --tags Key=project,Value=chartbeat
-unset TOM_KEY CLAUDE_KEY; clear
+aws ssm put-parameter --name /chartbeat/keys/owner --type String --value "$(printf %s "$OWNER_KEY" | sha256sum | cut -d' ' -f1)" --tags Key=project,Value=chartbeat
+aws ssm put-parameter --name /chartbeat/keys/agent --type String --value "$(printf %s "$AGENT_KEY" | sha256sum | cut -d' ' -f1)" --tags Key=project,Value=chartbeat
+unset OWNER_KEY AGENT_KEY; clear
 ```
 
-On a Mac, use `shasum -a 256` instead of `sha256sum`. The functions read exactly these two names (`KEY_NAMES` is `tom,claude`). Keys must be 16 to 512 characters; the 64 hex characters above are fine. Check: `aws ssm get-parameters-by-path --path /chartbeat/keys --query 'Parameters[].Name'` lists both.
+On a Mac, use `shasum -a 256` instead of `sha256sum`. The owner key is yours; the agent key is for an AI agent such as Claude. The functions read exactly these two names (`KEY_NAMES` is `owner,agent`). Keys must be 16 to 512 characters; the 64 hex characters above are fine. Check: `aws ssm get-parameters-by-path --path /chartbeat/keys --query 'Parameters[].Name'` lists both.
 
 ### Step 12: Deploy
 
@@ -256,7 +281,7 @@ From this folder:
 
 ```bash
 docker run --rm --platform linux/arm64 -v "$PWD":/src -w /src node:22 sh -c 'npm ci --ignore-scripts && CHARTBEAT_REQUIRE_ARM64=1 npm run build'
-sam deploy --template-file template.yaml --stack-name chartbeat-app --region us-east-1 --s3-bucket chartbeat-artifacts-$ACCT --role-arn arn:aws:iam::$ACCT:role/chartbeat-admin/chartbeat-cfn-exec --capabilities CAPABILITY_NAMED_IAM --parameter-overrides AlertsTopicArn=$TOPIC HostedZoneId=$ZONE --tags project=chartbeat --profile chartbeat-deploy
+sam deploy --template-file template.yaml --stack-name chartbeat-app --region us-east-1 --s3-bucket chartbeat-artifacts-$ACCT --role-arn arn:aws:iam::$ACCT:role/chartbeat-admin/chartbeat-cfn-exec --capabilities CAPABILITY_NAMED_IAM --parameter-overrides AlertsTopicArn=$TOPIC DomainName=$DOMAIN HostedZoneId=$ZONE --tags project=chartbeat --profile chartbeat-deploy
 ```
 
 The first line builds in a throwaway container that sees only the project folder: no AWS credentials, no home folder. Pin the node image by its digest once you've picked a version, and read the lockfile diff whenever it changes. `npm run build` bundles each function with esbuild into its own folder under `dist/`, which the template's `CodeUri` points at, so `sam deploy` only zips and uploads; there's no `sam build` on your machine. `--platform linux/arm64` picks the arm64 binaries for Lambda, and runs slowly under emulation on an Intel machine. `CHARTBEAT_REQUIRE_ARM64=1` makes the build fail if the arm64 binaries for sharp and resvg aren't there, so an x64 build can't reach Lambda by mistake.
@@ -265,12 +290,12 @@ Deploy with SAM as above. With CDK, the default bootstrap gives CloudFormation A
 
 Leave out `HostedZoneId=$ZONE` if the DNS isn't in Route 53; then copy the certificate's CNAME validation records from Certificate Manager into your DNS host while the deploy waits, and afterwards point api, ws, mcp and screen at the `*DnsTarget` outputs.
 
-Optional parameters: `DomainName` (default chartbeat.io), `PairNumberMaxTries` (default 3), `ScreenTokenMaxAgeDays` (default 0, never expire), `ScreenWebAclArn` (step 13).
+Optional parameters: `PairNumberMaxTries` (default 3), `ScreenTokenMaxAgeDays` (default 0, never expire), `ScreenWebAclArn` (step 13).
 
-**Differs from the doc:** then publish the screen page (the doc has no command for it):
+Then publish the screen page:
 
 ```bash
-npm run build:web -- --account $ACCT --region us-east-1 --domain chartbeat.io
+npm run build:web -- --account $ACCT --region us-east-1 --domain $DOMAIN
 DIST=$(aws cloudformation describe-stacks --stack-name chartbeat-app --query "Stacks[0].Outputs[?OutputKey=='ScreenDistributionId'].OutputValue" --output text --profile chartbeat-deploy)
 aws s3 sync dist-web/ s3://chartbeat-web-$ACCT/ --delete --profile chartbeat-deploy
 aws cloudfront create-invalidation --distribution-id $DIST --paths '/*' --profile chartbeat-deploy
@@ -282,11 +307,11 @@ Checks:
 aws cloudformation describe-stacks --stack-name chartbeat-app --query 'Stacks[0].StackStatus' --profile chartbeat-deploy
 aws resourcegroupstaggingapi get-resources --tag-filters Key=project,Values=chartbeat --query 'ResourceTagMappingList[].ResourceARN'
 aws iam list-roles --path-prefix /chartbeat-app/ --query 'Roles[].[RoleName,PermissionsBoundary.PermissionsBoundaryArn]' --output text
-curl -s -o /dev/null -w '%{http_code}\n' https://api.chartbeat.io/v1/dashboard
-curl -s -o /dev/null -w '%{http_code}\n' -X POST https://mcp.chartbeat.io/mcp
+curl -s -o /dev/null -w '%{http_code}\n' https://api.$DOMAIN/v1/dashboard
+curl -s -o /dev/null -w '%{http_code}\n' -X POST https://mcp.$DOMAIN/mcp
 ```
 
-Expect CREATE_COMPLETE, every resource tagged, all five roles showing the boundary, and 401 from both curl lines. The doc's `.well-known/oauth-protected-resource` check doesn't apply: OAuth isn't built (see Gaps).
+Expect CREATE_COMPLETE, every resource tagged, all five roles showing the boundary, and 401 from both curl lines.
 
 Every later deploy is the same two commands plus the web page lines. Each one sends a code-change email; a code-change email you didn't cause is the warning sign (see Running it).
 
@@ -304,11 +329,11 @@ Then the CloudFront cost cap: a web ACL with one rate rule (block any address ov
 
 ```bash
 WEBACL=$(aws wafv2 create-web-acl --name chartbeat-screen --scope CLOUDFRONT --region us-east-1 --default-action Allow={} --rules file://waf-rules.json --visibility-config SampledRequestsEnabled=true,CloudWatchMetricsEnabled=true,MetricName=chartbeat-screen --tags Key=project,Value=chartbeat --query Summary.ARN --output text)
-DIST=$(aws cloudfront list-distributions --query "DistributionList.Items[?Aliases.Items[0]=='screen.chartbeat.io'].ARN" --output text)
+DIST=$(aws cloudfront list-distributions --query "DistributionList.Items[?Aliases.Items[0]=='screen.$DOMAIN'].ARN" --output text)
 aws pricing-plan-manager create-subscription --plan-family CloudFront --plan-tier FREE --resource-arns $DIST $WEBACL --region us-east-1
 ```
 
-**Differs from the doc:** the doc says to put the web ACL's ARN in the template by hand. Here the template takes it as a parameter: deploy again (the `sam deploy` line from step 12) with `ScreenWebAclArn=$WEBACL` added to `--parameter-overrides`, and keep it on every later deploy, so the template keeps the web ACL on the distribution.
+The template takes the web ACL as a parameter: deploy again (the `sam deploy` line from step 12) with `ScreenWebAclArn=$WEBACL` added to `--parameter-overrides`, and keep it on every later deploy, so the template keeps the web ACL on the distribution.
 
 Check: in the CloudFront console, the distribution shows the Free plan and the chartbeat-screen web ACL. If the Free plan isn't available on your account (an account still on the AWS Free Tier can't use one, and an account can have 3), keep the web ACL and the alarm without it.
 
@@ -316,32 +341,34 @@ Check: in the CloudFront console, the distribution shows the Free plan and the c
 
 In the console: Billing and Cost Management, Cost Anomaly Detection, Create monitor. Choose a custom monitor on a cost allocation tag, project = chartbeat, then an alert subscription: daily summary, threshold 5 dollars total impact, your email. Check: the monitor shows as active.
 
-### Step 15: Connect Claude to the MCP server
+### Step 15: Connect your agent to the MCP server
 
-- **claude.ai** (the same connector then works in the desktop and phone apps): Customize, Connectors, + Add, Add custom connector. Server URL `https://mcp.chartbeat.io/mcp`, Continue, check the name says chartbeat. Under Sign-in method, pick API key, paste Claude's key and choose Send as "Authorization: Bearer". If your dialog shows no API key choice, pick No sign-in and add a request header named `Authorization` whose value is `Bearer`, a space and Claude's key. These settings can't be edited later; to change them, remove the connector and add it again. Then turn the connector on in a chat.
-- **Claude Code**, in a terminal where `CHARTBEAT_KEY` holds Claude's key (add `--scope user` to make it available in every project; the default is this project only):
+These steps are for Claude. Any MCP client that can send an `Authorization: Bearer` header works the same way. Use the agent key from step 11.
+
+- **claude.ai** (the connector then also works in the desktop and phone apps): Customize, Connectors, + Add, Add custom connector. Server URL `https://mcp.example.com/mcp` (your domain), then Continue. Under Sign-in method, pick **No sign-in**, then under **Request headers** add a header named `Authorization` whose value is `Bearer`, a space and the agent key. Custom connectors with request headers are a beta feature: if you don't see the option, check that your Claude plan includes custom connectors, and on a Team or Enterprise plan an organization Owner may need to add the connector for you. These settings can't be edited later; to change them, remove the connector and add it again. Then turn the connector on in a chat.
+- **Claude Code**, in a terminal where `CHARTBEAT_KEY` holds the agent key (add `--scope user` to make it available in every project; the default is this project only):
 
 ```bash
-claude mcp add --transport http chartbeat https://mcp.chartbeat.io/mcp --header "Authorization: Bearer $CHARTBEAT_KEY"
+claude mcp add --transport http chartbeat https://mcp.$DOMAIN/mcp --header "Authorization: Bearer $CHARTBEAT_KEY"
 claude mcp list
 ```
 
 Check: `claude mcp list` shows chartbeat as connected. Without the header, Claude Code would try an OAuth sign-in, which this server doesn't offer. To share it through a project's `.mcp.json` instead, write the header as `"Authorization": "Bearer ${CHARTBEAT_KEY}"` and Claude Code fills in the key from the environment, so it stays out of the file. In claude.ai, asking "list my screens" should use list_screens.
 
-The server has the ten tools listed under Using chartbeat. The local stdio fallback server is not built (the doc says to build it only if needed).
+The server has the ten tools listed under Using chartbeat.
 
 ### Step 16: Install the chartbeat command
 
-On each machine (Mac, Linux, Raspberry Pi). **Differs from the doc:** the script is `chartbeat-cli/chartbeat.py`, so the install line names it:
+On each machine (Mac, Linux, Raspberry Pi):
 
 ```bash
 install -m 755 chartbeat-cli/chartbeat.py ~/.local/bin/chartbeat
 mkdir -p ~/.config/chartbeat
-printf '[chartbeat]\nkey = PASTE_KEY_HERE\nurl = https://api.chartbeat.io/v1\n' > ~/.config/chartbeat/config.ini
+printf '[chartbeat]\nkey = PASTE_KEY_HERE\nurl = https://api.example.com/v1\n' > ~/.config/chartbeat/config.ini
 chmod 600 ~/.config/chartbeat/config.ini
 ```
 
-Then edit the file to paste your key. On a Mac or Linux machine, `pipx install ./chartbeat-cli` works too. On Windows, `py -m pip install --user pipx`, then `py -m pipx install .\chartbeat-cli` from the repo folder, and put the same config.ini in `%APPDATA%\chartbeat\`. Use your own key on your machines and Claude's key wherever Claude runs the command, so each can be revoked alone.
+Then edit the file to paste your key and put your own domain in the url (the command has no default address, so a key is never sent anywhere you didn't set). On a Mac or Linux machine, `pipx install ./chartbeat-cli` works too. On Windows, `py -m pip install --user pipx`, then `py -m pipx install .\chartbeat-cli` from the repo folder, and put the same config.ini in `%APPDATA%\chartbeat\`. Use the owner key on your machines and the agent key wherever your agent runs the command, so each can be revoked alone.
 
 Check: `chartbeat screens` lists your screens and exits with 0.
 
@@ -398,7 +425,7 @@ aws iam detach-role-policy --role-name chartbeat-api-fn --policy-arn arn:aws:iam
 5. **The throttle bites.**
 
 ```bash
-for i in $(seq 1 40); do curl -s -o /dev/null -w '%{http_code}\n' -H "Authorization: Bearer $CHARTBEAT_KEY" https://api.chartbeat.io/v1/dashboard & done; wait
+for i in $(seq 1 40); do curl -s -o /dev/null -w '%{http_code}\n' -H "Authorization: Bearer $CHARTBEAT_KEY" https://api.$DOMAIN/v1/dashboard & done; wait
 ```
 
 Expect some 429s among the 200s.
@@ -433,13 +460,13 @@ chartbeat item set md-test sample.md --title "Markdown test"
 Expect two clean images you can open locally, and md-test on screens at their own sizes. Then `chartbeat item rm md-test --yes`. `test/fixtures/sample.md` is a ready-made sample without the pushed image.
 
 9. **The MCP server.** In claude.ai with the connector on, ask: "Push an alert saying MCP test, then dismiss it." and "Add a dashboard item called mcp-test with a small Markdown table, then remove it." Expect each to show on screens and go away. Claude asks before remove_dashboard_item, since it's marked destructive.
-10. **Pairing.** On a desktop browser, open screen.chartbeat.io and note the code and the number. Ask Claude to pair it with that code and number as test-screen. Expect Claude to ask first, then the page to say "Paired as test-screen" with "room main" under it and start rotating, and an email naming Claude's key. Run `chartbeat screen identify test-screen` and expect its name and room in large type. Ask Claude to "unpair test-screen"; Claude asks first, and the page goes back to a new code. Reload it, and it still shows a code, not the old rotation.
+10. **Pairing.** On a desktop browser, open screen.example.com and note the code and the number. Ask Claude to pair it with that code and number as test-screen. Expect Claude to ask first, then the page to say "Paired as test-screen" with "room main" under it and start rotating, and an email naming the agent key. Run `chartbeat screen identify test-screen` and expect its name and room in large type. Ask Claude to "unpair test-screen"; Claude asks first, and the page goes back to a new code. Reload it, and it still shows a code, not the old rotation.
 11. **Wrong numbers and the timeout.** Run `chartbeat pair approve CODE NUMBER --name test-screen` with the page's new code and a wrong number three times. Expect the third to end the pairing, an email saying so, and a new code on the page. Then leave the next code alone for 10 minutes; expect the page to start over with a new code, and no screen in `chartbeat screens`.
-12. **Keys and screen tokens stay apart.** Pair test-screen again with `chartbeat pair approve CODE NUMBER --name test-screen`. In that browser's developer tools (Application, Local storage, screen.chartbeat.io), copy its token into `SCREEN_TOKEN`, then run the two commands below. Expect 403 from both. Then unpair test-screen, and expect an email for each pairing and each unpairing in this test and the one above.
+12. **Keys and screen tokens stay apart.** Pair test-screen again with `chartbeat pair approve CODE NUMBER --name test-screen`. In that browser's developer tools (Application, Local storage, screen.example.com), copy its token into `SCREEN_TOKEN`, then run the two commands below. Expect 403 from both. Then unpair test-screen, and expect an email for each pairing and each unpairing in this test and the one above.
 
 ```bash
-curl -s -o /dev/null -w '%{http_code}\n' -X POST -H "Authorization: Bearer $SCREEN_TOKEN" -H 'Content-Type: text/markdown' --data '# should fail' https://api.chartbeat.io/v1/push
-curl -s -o /dev/null -w '%{http_code}\n' -H "Authorization: Bearer $CHARTBEAT_KEY" https://api.chartbeat.io/v1/screen/state
+curl -s -o /dev/null -w '%{http_code}\n' -X POST -H "Authorization: Bearer $SCREEN_TOKEN" -H 'Content-Type: text/markdown' --data '# should fail' https://api.$DOMAIN/v1/push
+curl -s -o /dev/null -w '%{http_code}\n' -H "Authorization: Bearer $CHARTBEAT_KEY" https://api.$DOMAIN/v1/screen/state
 ```
 
 **Last, the approval lockout.** Run `chartbeat pair approve 0000-0000 10 --name lock-test` six times and expect the sixth to be refused as locked, with exit code 8. Approval stays locked for 10 minutes, which is why this test comes last.
@@ -448,9 +475,9 @@ curl -s -o /dev/null -w '%{http_code}\n' -H "Authorization: Bearer $CHARTBEAT_KE
 
 ### Setting up a screen
 
-Each screen is a browser showing `https://screen.chartbeat.io`. Nothing is typed on the screen except that address, once.
+Each screen is a browser showing `https://screen.example.com`. Nothing is typed on the screen except that address, once.
 
-- **Raspberry Pi:** Chromium in kiosk mode with its own profile folder, so the token survives reboots, opening the page at login, with screen blanking turned off. For example: `chromium-browser --kiosk --noerrdialogs --disable-infobars --user-data-dir=/home/pi/.chartbeat-chromium https://screen.chartbeat.io`. A profile in a temporary folder, or `--incognito`, loses the token on every reboot.
+- **Raspberry Pi:** Chromium in kiosk mode with its own profile folder, so the token survives reboots, opening the page at login, with screen blanking turned off. For example: `chromium-browser --kiosk --noerrdialogs --disable-infobars --user-data-dir=/home/pi/.chartbeat-chromium https://screen.example.com`. A profile in a temporary folder, or `--incognito`, loses the token on every reboot.
 - **Smart TV:** type the address into the TV's browser once, then pair. Built-in TV browsers are often old, sleep aggressively, and some clear their storage on a firmware update or reset; a Fire TV stick (Silk) or a Pi on the HDMI input is the reliable fallback.
 - **Desktop monitor:** open the address in a normal browser window, pair it, then F11 for full screen.
 - **iPad or Mac with Safari:** Safari can clear a site's storage after 7 days with no visit; if the screen ever asks to pair again, that's the likely cause.
@@ -548,19 +575,19 @@ From scripts and cron: every command prints one line on success (the id or name)
 
 Exit codes: 0 done, 1 anything else (a file that can't be read or written, or a cancelled confirmation), 2 wrong command or options, 3 no key, bad key or unsafe config, 4 not found, 5 content refused, 6 still rate limited, 7 network or server error after retries (including the spend stop), 8 conflict or locked (existing screen name without `--replace`, unknown room, deleting main, pairing lockout).
 
-### From Claude
+### From an agent (Claude)
 
 With the connector from step 15, Claude has these tools: push_alert, dismiss_alert, set_dashboard_item, list_dashboard_items, remove_dashboard_item, list_screens, list_rooms, move_screen, pair_screen and unpair_screen. Each takes an image (base64 PNG or JPEG), Markdown or small HTML where content is needed. Claude asks before pair_screen, unpair_screen and remove_dashboard_item. The screen commands (next, reload, identify), screen settings, creating and deleting rooms and render previews are only in the API and the chartbeat command.
 
-Claude can also call the API directly with its key, kept as a secret in its session's or routine's environment, never in a prompt or a file in chat:
+Claude can also call the API directly with the agent key, kept as a secret in its session's or routine's environment, never in a prompt or a file in chat:
 
 ```bash
 # one-off push
-curl -X POST "https://api.chartbeat.io/v1/push?seconds=120&title=Build%20failed" \
+curl -X POST "https://api.$DOMAIN/v1/push?seconds=120&title=Build%20failed" \
   -H "Authorization: Bearer $CHARTBEAT_KEY" -H "Content-Type: image/png" --data-binary @chart.png
 
 # create or refresh a dashboard item
-curl -X PUT "https://api.chartbeat.io/v1/dashboard/weather" \
+curl -X PUT "https://api.$DOMAIN/v1/dashboard/weather" \
   -H "Authorization: Bearer $CHARTBEAT_KEY" -H "Content-Type: image/png" --data-binary @weather.png
 ```
 
@@ -579,11 +606,11 @@ A change email you didn't cause is the warning. To see what the deploy roles did
 
 ### Replacing or revoking a key
 
-Keys are rotated by replacing the hash in Parameter Store; each change emails you. To replace Claude's key (yours is the same with `tom`):
+Keys are rotated by replacing the hash in Parameter Store; each change emails you. To replace the agent key (the owner key is the same with `owner`):
 
 ```bash
 NEW=$(openssl rand -hex 32); echo "$NEW"   # save it in your password manager
-aws ssm put-parameter --name /chartbeat/keys/claude --type String --overwrite --value "$(printf %s "$NEW" | sha256sum | cut -d' ' -f1)"
+aws ssm put-parameter --name /chartbeat/keys/agent --type String --overwrite --value "$(printf %s "$NEW" | sha256sum | cut -d' ' -f1)"
 unset NEW; clear
 ```
 
@@ -617,7 +644,7 @@ If spend is still over 150% when you reverse it, raise the budget first, or the 
 - **The budget action makes things fail; it doesn't switch them off.**
 - **Admins aren't limited.** Everything here limits only the chartbeat roles. You, any other admin and the root user can still change or delete all of it.
 - **The tag is a key.** Anything tagged project=chartbeat falls inside the exec role's reach, so use that tag on nothing else.
-- **The MCP endpoint is public.** claude.ai connects from Anthropic's cloud (160.79.104.0/21), so mcp.chartbeat.io has to be reachable from the internet on port 443. Its keys, throttle and lockout are what protect it.
+- **The MCP endpoint is public.** claude.ai connects from Anthropic's cloud (160.79.104.0/21), so mcp.example.com has to be reachable from the internet on port 443. Its keys, throttle and lockout are what protect it.
 
 ## Undo it all
 
@@ -633,7 +660,7 @@ aws s3 rm s3://chartbeat-images-$ACCT --recursive
 aws s3 rm s3://chartbeat-web-$ACCT --recursive
 aws cloudformation delete-stack --stack-name chartbeat-app --role-arn arn:aws:iam::$ACCT:role/chartbeat-admin/chartbeat-cfn-exec --profile chartbeat-deploy
 aws cloudformation wait stack-delete-complete --stack-name chartbeat-app --profile chartbeat-deploy
-aws ssm delete-parameters --names /chartbeat/keys/tom /chartbeat/keys/claude
+aws ssm delete-parameters --names /chartbeat/keys/owner /chartbeat/keys/agent
 aws s3 rb s3://chartbeat-artifacts-$ACCT --force
 for r in iam-changes policy-changes key-changes code-changes tag-changes; do aws events remove-targets --rule chartbeat-$r --ids email --region us-east-1; aws events delete-rule --name chartbeat-$r --region us-east-1; done
 aws accessanalyzer delete-analyzer --analyzer-name chartbeat-external --region $REGION
@@ -652,8 +679,6 @@ for p in chartbeat-cfn-exec-app chartbeat-cfn-exec-edge chartbeat-cfn-exec-iam c
 aws ce update-cost-allocation-tags-status --cost-allocation-tags-status TagKey=project,Status=Inactive
 ```
 
-**Differs from the doc:** the two `chartbeat-deployer-webfiles` lines (detach, and its name in the last policy loop) are new, for the policy added in step 6.
-
 By hand: delete the chartbeat-screen web ACL in the WAF console (scope CloudFront, us-east-1) once the stack is gone; delete the Cost Anomaly Detection monitor and its subscription; remove the chartbeat connector in claude.ai (Customize, Connectors) and run `claude mcp remove chartbeat`; delete the chartbeat-deploy and chartbeat-launcher profiles in `~/.aws/config` and `~/.aws/credentials`, the chartbeat command and its config.ini on each machine, any cron or Task Scheduler jobs that call it, any DNS records you added outside Route 53, and the two keys in your password manager. The project = other tags from step 5 can stay; they're only labels. If a bucket was kept by the stack, empty and delete it too.
 
 Check that nothing is left:
@@ -667,26 +692,26 @@ aws iam list-policies --scope Local --path-prefix /chartbeat-admin/ --query 'Pol
 
 All four print an empty list.
 
-## Gaps in the doc and the choice made
+## Design notes and known limits
 
 Each picks the simplest option.
 
-1. **Web page upload:** the doc never uploads the screen page. Added `npm run build:web`, the sync and invalidation in step 12, and the small `chartbeat-deployer-webfiles` policy.
-2. **Region:** one certificate serves CloudFront and the three APIs, so the template only deploys in us-east-1.
-3. **Boundary ARN** is built into the template from the account ID, not a parameter, so a deploy can't point it elsewhere.
-4. **CSP:** set in a meta tag in the page, since the Free CloudFront plan was the doc's choice and a response-headers policy was left out.
-5. **MCP** is a small stateless JSON-RPC handler (no SDK). It checks the key itself; GET answers 405. OAuth is not built, so the `.well-known` check in step 12 doesn't apply.
-6. **Screen tokens** look like `name.secret`, so the authorizer can find the screen's hash in one read.
-7. **IPv6:** api, ws and mcp get A records only (their API Gateway domains are IPv4 here); screen gets A and AAAA.
-8. **Uncollected approvals** are cleaned up lazily on the next pairing call, with the email the doc asks for.
-9. **A wrong pairing number** answers 409; the third ends the pairing. Unknown codes count toward the 10-minute lockout (five, then 423).
-10. **Markdown limit** is 20 KB per push or item.
-11. **WebSocket ping** gets no reply; it only keeps the connection open.
-12. **The alert frame** is drawn by the page, not baked into the PNG.
-13. **Lambda throttle and error alarms** are one alarm each, summing all five functions.
+1. **Region:** one certificate serves CloudFront and the three APIs, so the template only deploys in us-east-1.
+2. **Boundary ARN** is built into the template from the account ID, not a parameter, so a deploy can't point it elsewhere.
+3. **CSP** is set in a meta tag in the page, since the Free CloudFront plan has no response-headers policy.
+4. **MCP** is a small stateless JSON-RPC handler (no SDK). It checks the key itself; GET answers 405. There's no OAuth sign-in; clients send the key as a header.
+5. **Screen tokens** look like `name.secret`, so the authorizer can find the screen's hash in one read. A replaced screen's old token keeps working for 5 minutes so a page mid-reload isn't cut off, but it can only read, never replace the token again.
+6. **IPv6:** api, ws and mcp get A records only (their API Gateway domains are IPv4 here); screen gets A and AAAA.
+7. **Uncollected approvals** are cleaned up lazily on the next pairing call, with an email.
+8. **A wrong pairing number** answers 409; the third ends the pairing. Unknown codes count toward the 10-minute lockout (five, then 423).
+9. **Markdown limit** is 20 KB per push or item.
+10. **WebSocket ping** gets no reply; it only keeps the connection open.
+11. **The alert frame** is drawn by the page, not baked into the PNG.
+12. **Lambda throttle and error alarms** are one alarm each, summing all five functions.
+13. **Full-table scans.** Listing screens, pairings and dashboard items scans the whole table. That's fine at the size this is built for (a household's worth of screens), but the table is capped at 25 read units, so with many thousands of rows the screen-state and pairing calls would be throttled first. A per-type key or a secondary index would fix it; it isn't built because it can't be tested without real DynamoDB.
 
 ## What's tested and what isn't
 
-Tested here: typecheck; 51 server tests (pairing, pushes and priorities, dashboard, rooms, WebSocket tickets and caps, MCP protocol and tools, authorizer routing, handler wiring, the real renderer at 1080p and 4K in both themes); 12 tests of the command against the mock server; the bundles load and answer (MCP 405 and 401, render returns a PNG); an arm64 build copies the arm64 sharp and resvg binaries; `cfn-lint` passes on the template.
+Tested here: typecheck; 59 server tests (pairing, pushes and priorities, dashboard, rooms, WebSocket tickets and caps, MCP protocol and tools, authorizer routing, handler wiring, the real renderer at 1080p and 4K in both themes, and races between parallel calls); 13 tests of the command against the mock server; the bundles load and answer (MCP 405 and 401, render returns a PNG); an arm64 build copies the arm64 sharp and resvg binaries; `cfn-lint` passes on the template.
 
 Only checkable after deploy: that the exec role's policies really allow every resource in the template, certificate validation and DNS, CloudFront and the web page in a real browser and on the TV and Pi, SNS emails, alarms, the budget and spend stop, throttling, and the MCP connector in claude.ai.

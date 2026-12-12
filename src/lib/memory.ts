@@ -112,7 +112,7 @@ export function memoryDeps(opts: { renderer?: Renderer; config?: Partial<Config>
     sockets: new FakeSockets(),
     renderer: opts.renderer ?? new FakeRenderer(),
     alerts: new FakeAlerts(),
-    keys: new StaticKeys(opts.keys ?? { tom: 'tom-test-key-0123456789abcdef', claude: 'claude-test-key-0123456789abcdef' }),
+    keys: new StaticKeys(opts.keys ?? { owner: 'owner-test-key-0123456789abcdef', agent: 'agent-test-key-0123456789abcdef' }),
     config: { pairNumberMaxTries: 3, screenTokenMaxAgeDays: 0, ...opts.config },
     clock,
     now: () => clock.t,

@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { api, connect, deps, pair, tick, TOM } from './helpers.ts';
+import { api, connect, deps, pair, tick, OWNER } from './helpers.ts';
 import { handle as ws } from '../src/functions/ws/handler.ts';
 
 test('a ticket opens one connection and cannot be used twice or late', async () => {
@@ -14,7 +14,7 @@ test('a ticket opens one connection and cannot be used twice or late', async () 
   tick(d, 61);
   assert.equal((await ws({ requestContext: { routeKey: '$connect', connectionId: 'c' }, queryStringParameters: { ticket: late.ticket } }, d)).statusCode, 401);
   assert.equal((await ws({ requestContext: { routeKey: '$connect', connectionId: 'd' } }, d)).statusCode, 401);
-  const screens = (await api(d, 'GET', '/screens', { key: TOM })).json.screens;
+  const screens = (await api(d, 'GET', '/screens', { key: OWNER })).json.screens;
   assert.equal(screens[0].width, 1280, 'the ticket call updates the screen size');
 });
 
@@ -40,23 +40,23 @@ test('a gone connection is dropped when a send fails', async () => {
   const token = await pair(d, 'tv');
   const conn = await connect(d, token);
   d.sockets.gone.add(conn);
-  const r = await api(d, 'POST', '/push', { key: TOM, body: 'x', type: 'text/markdown' });
+  const r = await api(d, 'POST', '/push', { key: OWNER, body: 'x', type: 'text/markdown' });
   assert.equal(r.json.screens, 0);
-  assert.equal((await api(d, 'GET', '/screens', { key: TOM })).json.screens[0].connected, false);
+  assert.equal((await api(d, 'GET', '/screens', { key: OWNER })).json.screens[0].connected, false);
 });
 
 test('events reach only screens in the rooms named', async () => {
   const d = deps();
-  await api(d, 'PUT', '/rooms/office', { key: TOM, body: {} });
+  await api(d, 'PUT', '/rooms/office', { key: OWNER, body: {} });
   const a = await connect(d, await pair(d, 'a'));
   const b = await connect(d, await pair(d, 'b', { room: 'office', ip: '198.51.100.4' }));
-  await api(d, 'POST', '/push?room=office', { key: TOM, body: 'x', type: 'text/markdown' });
+  await api(d, 'POST', '/push?room=office', { key: OWNER, body: 'x', type: 'text/markdown' });
   assert.equal(d.sockets.to(a).length, 0);
   assert.equal((d.sockets.to(b)[0] as any).type, 'push');
-  await api(d, 'PUT', '/dashboard/w?room=main', { key: TOM, body: 'x', type: 'text/markdown' });
+  await api(d, 'PUT', '/dashboard/w?room=main', { key: OWNER, body: 'x', type: 'text/markdown' });
   assert.equal((d.sockets.to(a)[0] as any).type, 'dashboard');
   assert.equal(d.sockets.to(b).length, 1);
-  await api(d, 'POST', '/screens/command', { key: TOM, body: { action: 'next' } });
+  await api(d, 'POST', '/screens/command', { key: OWNER, body: { action: 'next' } });
   assert.deepEqual(d.sockets.to(a).at(-1), { type: 'command', action: 'next' });
   assert.deepEqual(d.sockets.to(b).at(-1), { type: 'command', action: 'next' });
 });

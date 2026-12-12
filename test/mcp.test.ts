@@ -1,11 +1,11 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { deps, pair, PNG_1PX, TOM, CLAUDE } from './helpers.ts';
+import { deps, pair, PNG_1PX, OWNER, AGENT } from './helpers.ts';
 import { handleRpc, TOOLS } from '../src/core/mcp.ts';
 import { handle as handler } from '../src/functions/mcp/handler.ts';
 import type { MemoryDeps } from '../src/lib/memory.ts';
 
-const who = { type: 'sender' as const, name: 'claude' };
+const who = { type: 'sender' as const, name: 'agent' };
 const rpc = async (d: MemoryDeps, method: string, params?: unknown, id: number | null = 1) =>
   handleRpc(d, who, JSON.stringify({ jsonrpc: '2.0', ...(id === null ? {} : { id }), method, params })) as Promise<any>;
 const call = async (d: MemoryDeps, name: string, args: unknown) => (await rpc(d, 'tools/call', { name, arguments: args })).result;
@@ -92,13 +92,13 @@ test('the MCP function checks the key, answers POST only, and 202s notifications
   assert.equal(no.statusCode, 401);
   assert.match(no.headers['www-authenticate'], /Bearer/);
   assert.equal((await handler(ev('POST', { key: 'wrong-key-0123456789abcdef', body: '{}' }), d)).statusCode, 401);
-  const get = await handler(ev('GET', { key: TOM }), d);
+  const get = await handler(ev('GET', { key: OWNER }), d);
   assert.equal(get.statusCode, 405);
   assert.equal(get.headers.allow, 'POST');
-  assert.equal((await handler(ev('POST', { key: TOM, path: '/other' }), d)).statusCode, 404);
-  const n = await handler(ev('POST', { key: CLAUDE, body: '{"jsonrpc":"2.0","method":"notifications/initialized"}' }), d);
+  assert.equal((await handler(ev('POST', { key: OWNER, path: '/other' }), d)).statusCode, 404);
+  const n = await handler(ev('POST', { key: AGENT, body: '{"jsonrpc":"2.0","method":"notifications/initialized"}' }), d);
   assert.equal(n.statusCode, 202);
-  const ok = await handler(ev('POST', { key: CLAUDE, body: '{"jsonrpc":"2.0","id":7,"method":"tools/list"}' }), d);
+  const ok = await handler(ev('POST', { key: AGENT, body: '{"jsonrpc":"2.0","id":7,"method":"tools/list"}' }), d);
   assert.equal(ok.statusCode, 200);
   assert.equal(JSON.parse(ok.body).id, 7);
 });

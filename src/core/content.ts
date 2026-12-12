@@ -95,21 +95,29 @@ export async function storeContent(d: Deps, c: Content, base: string, rooms: Roo
     return { images: { '*': key }, truncated: false, kind: 'image' };
   }
   if (c.body.length > MAX_MARKUP) throw new HttpError(413, 'too_large', 'Markdown and HTML can be up to 20 KB');
-  const source = c.body.toString('utf8');
-  const ext = c.kind === 'markdown' ? 'md' : 'html';
-  const resolved = await resolveImageRefs(d, source);
+  const resolved = await resolveImageRefs(d, c.body.toString('utf8'));
+  return storeRendered(d, c.kind, resolved, base, rooms, theme);
+}
+
+/**
+ * Renders Markdown or HTML whose img: references are already resolved, and saves that resolved source.
+ * Keeping the pictures inside the saved source means a dashboard item can be rendered again later
+ * (a theme or room change), after the pushes it borrowed pictures from have expired.
+ */
+export async function storeRendered(d: Deps, kind: 'markdown' | 'html', resolved: string, base: string, rooms: Rooms, theme: Theme): Promise<Stored> {
+  const ext = kind === 'markdown' ? 'md' : 'html';
   const sourceKey = `${base}.${ext}`;
-  await d.store.put(sourceKey, Buffer.from(source), c.kind === 'markdown' ? 'text/markdown; charset=utf-8' : 'text/html; charset=utf-8');
+  await d.store.put(sourceKey, Buffer.from(resolved), kind === 'markdown' ? 'text/markdown; charset=utf-8' : 'text/html; charset=utf-8');
   const images: Record<string, string> = {};
   let truncated = false;
   for (const t of await renderTargets(d, rooms, theme)) {
-    const out = await d.renderer.render({ [c.kind]: resolved, width: t.width, height: t.height, theme: t.theme } as any);
+    const out = await d.renderer.render({ [kind]: resolved, width: t.width, height: t.height, theme: t.theme } as any);
     const key = `${base}-${t.width}x${t.height}-${t.theme}.png`;
     await d.store.put(key, out.png, 'image/png');
     images[sizeKey(t)] = key;
     truncated ||= out.truncated;
   }
-  return { images, sourceKey, truncated, kind: c.kind };
+  return { images, sourceKey, truncated, kind };
 }
 
 /** The best stored image for one screen: an upload fits all, else the exact size, else the nearest size (same theme first). */

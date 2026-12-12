@@ -4,8 +4,8 @@ import { authorize } from '../src/core/pairing.ts';
 import { handle as wsHandler } from '../src/functions/ws/handler.ts';
 import type { Config, Principal, Renderer } from '../src/lib/types.ts';
 
-export const TOM = 'tom-test-key-0123456789abcdef';
-export const CLAUDE = 'claude-test-key-0123456789abcdef';
+export const OWNER = 'owner-test-key-0123456789abcdef';
+export const AGENT = 'agent-test-key-0123456789abcdef';
 export const PNG_1PX = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAACXBIWXMAAAPoAAAD6AG1e1JrAAAADUlEQVQImWP4z8DwHwAFAAH/q842iQAAAABJRU5ErkJggg==', 'base64');
 
 export function deps(opts: { config?: Partial<Config>; renderer?: Renderer } = {}): MemoryDeps {
@@ -24,7 +24,7 @@ export async function api(d: MemoryDeps, method: string, path: string, opts: { k
   if (!OPEN.has(routeKey)) {
     const auth = await authorize(d, routeKey, opts.key ? `Bearer ${opts.key}` : undefined);
     if (!auth.isAuthorized) return { status: 403, headers: {}, body: '{"message":"Forbidden"}', json: { message: 'Forbidden' } };
-    principal = { type: auth.context.principalType, name: auth.context.name };
+    principal = { type: auth.context.principalType, name: auth.context.name, tokenId: auth.context.tokenId };
   }
   const body = opts.body === undefined ? Buffer.alloc(0) : Buffer.isBuffer(opts.body) ? opts.body : Buffer.from(typeof opts.body === 'string' ? opts.body : JSON.stringify(opts.body));
   const headers: Record<string, string> = {};
@@ -40,7 +40,7 @@ export async function api(d: MemoryDeps, method: string, path: string, opts: { k
 export async function pair(d: MemoryDeps, name: string, opts: { room?: string; width?: number; height?: number; key?: string; ip?: string } = {}) {
   const start = await api(d, 'POST', '/pair/start', { body: { width: opts.width ?? 1920, height: opts.height ?? 1080, browser: 'TestBrowser' }, ip: opts.ip });
   if (start.status !== 200) throw new Error(`start failed ${start.status} ${start.body}`);
-  const ok = await api(d, 'POST', '/pair/approve', { key: opts.key ?? TOM, body: { code: start.json.userCode, number: start.json.number, name, room: opts.room } });
+  const ok = await api(d, 'POST', '/pair/approve', { key: opts.key ?? OWNER, body: { code: start.json.userCode, number: start.json.number, name, room: opts.room } });
   if (ok.status !== 200) throw new Error(`approve failed ${ok.status} ${ok.body}`);
   tick(d, 5);
   const poll = await api(d, 'POST', '/pair/poll', { body: { userCode: start.json.userCode, deviceCode: start.json.deviceCode } });

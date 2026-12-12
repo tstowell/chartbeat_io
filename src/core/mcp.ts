@@ -180,7 +180,7 @@ async function one(d: Deps, who: Principal, m: Rpc): Promise<Item | undefined> {
           protocolVersion: PROTOCOL_VERSIONS.includes(asked) ? asked : PROTOCOL_VERSIONS[0],
           capabilities: { tools: { listChanged: false } },
           serverInfo: SERVER_INFO,
-          instructions: 'chartbeat shows pictures on the screens in Tom\'s rooms. Use push_alert for one-off messages and set_dashboard_item for things that stay in rotation.',
+          instructions: 'chartbeat shows pictures on the screens in your rooms. Use push_alert for one-off messages and set_dashboard_item for things that stay in rotation.',
         });
       }
       case 'ping': return reply({});

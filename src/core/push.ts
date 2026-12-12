@@ -12,10 +12,12 @@ export const PUSH_INTERVAL_MS = 2000;
 export async function checkPushRate(d: Deps, who: string) {
   const row = await d.table.get(`RATE#push#${who}`, 'last');
   const now = d.now();
-  if (row && now - row.at < PUSH_INTERVAL_MS) {
-    throw new HttpError(429, 'rate_limited', 'One push every 2 seconds', {}, { 'Retry-After': '2' });
-  }
-  await d.table.put({ pk: `RATE#push#${who}`, sk: 'last', at: now, ...expiry(d, 60) });
+  const limited = () => new HttpError(429, 'rate_limited', 'One push every 2 seconds', {}, { 'Retry-After': '2' });
+  if (row && now - row.at < PUSH_INTERVAL_MS) throw limited();
+  // Conditional on what was read, so two pushes sent at the same moment can't both get through.
+  const next = { pk: `RATE#push#${who}`, sk: 'last', at: now, ...expiry(d, 60) };
+  const ok = row ? await d.table.put(next, { ifEquals: { at: row.at } }) : await d.table.put(next, { ifNotExists: true });
+  if (!ok) throw limited();
 }
 
 export interface PushInput {

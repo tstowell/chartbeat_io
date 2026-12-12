@@ -1,14 +1,13 @@
 // What one screen should show right now (GET /screen/state).
-import type { Deps } from '../lib/types.ts';
-import { HttpError } from '../lib/errors.ts';
+import type { Deps, Principal } from '../lib/types.ts';
+import { requireScreen } from './pairing.ts';
 import { ensureMain } from './screens.ts';
 import { pickImage } from './content.ts';
 import { pushEvent, roomSchedule } from './push.ts';
 import { targets } from './rows.ts';
 
-export async function screenState(d: Deps, name: string) {
-  const screen = await d.table.get(`SCREEN#${name}`, 'META');
-  if (!screen?.tokenHash) throw new HttpError(401, 'unpaired', 'This screen is not paired');
+export async function screenState(d: Deps, who: Principal) {
+  const screen = await requireScreen(d, who);
   const room = (await d.table.get(`ROOM#${screen.room}`, 'META')) ?? (await ensureMain(d));
   const view = { width: screen.width, height: screen.height, theme: screen.theme ?? 'dark' };
   const items = (await d.table.scan({ pkPrefix: 'DASH#', sk: 'META' }))
@@ -19,6 +18,8 @@ export async function screenState(d: Deps, name: string) {
     return {
       name: i.name, version: i.version, title: i.title ?? null,
       url: key ? await d.store.presign(key, 900) : null,
+      // The page compares staleAt with its own estimate of server time on every turn of the carousel.
+      staleAt: i.staleAfterSeconds ? i.updatedAt + i.staleAfterSeconds * 1000 : null,
       staleInSeconds: i.staleAfterSeconds ? Math.round((i.updatedAt + i.staleAfterSeconds * 1000 - d.now()) / 1000) : null,
     };
   }));

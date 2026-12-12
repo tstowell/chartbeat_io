@@ -1,5 +1,5 @@
 // A local stand-in for API Gateway: the real router, authorizer logic and MCP code over in-memory storage.
-// npm run mock  (listens on 127.0.0.1:8787; keys "tom-test-key-0123456789abcdef" and "claude-test-key-0123456789abcdef")
+// npm run mock  (listens on 127.0.0.1:8787; keys "owner-test-key-0123456789abcdef" and "agent-test-key-0123456789abcdef")
 // Add --render to use the real Markdown renderer instead of a 1-pixel stand-in.
 import http from 'node:http';
 import { memoryDeps, type MemoryDeps } from '../src/lib/memory.ts';
@@ -44,7 +44,7 @@ export function startMock(opts: { port?: number; deps?: MemoryDeps } = {}): Prom
       if (!OPEN.has(routeKey)) {
         const auth = await authorize(deps, routeKey, headers.authorization);
         if (!auth.isAuthorized) return send(403, { 'content-type': 'application/json' }, '{"message":"Forbidden"}');
-        principal = { type: auth.context.principalType, name: auth.context.name } as const;
+        principal = { type: auth.context.principalType, name: auth.context.name, tokenId: auth.context.tokenId } as const;
       }
       const out = await handleApi(deps, {
         method, path: url.pathname.slice(3), query: url.searchParams, headers, body, principal, sourceIp: req.socket.remoteAddress ?? '127.0.0.1',
@@ -63,5 +63,5 @@ export function startMock(opts: { port?: number; deps?: MemoryDeps } = {}): Prom
 if (import.meta.url === `file://${process.argv[1]}`) {
   const renderer = process.argv.includes('--render') ? await realRenderer() : undefined;
   const { url } = await startMock({ port: Number(process.env.PORT ?? 8787), deps: realClock(memoryDeps({ renderer })) });
-  console.log(`chartbeat mock API on ${url}/v1 and MCP on ${url}/mcp (keys: tom-test-key-0123456789abcdef, claude-test-key-0123456789abcdef)`);
+  console.log(`chartbeat mock API on ${url}/v1 and MCP on ${url}/mcp (keys: owner-test-key-0123456789abcdef, agent-test-key-0123456789abcdef)`);
 }
