@@ -102,3 +102,15 @@ test('the MCP function checks the key, answers POST only, and 202s notifications
   assert.equal(ok.statusCode, 200);
   assert.equal(JSON.parse(ok.body).id, 7);
 });
+
+test('an MCP 401 logs whether the header came and had the Bearer prefix, never its value', async () => {
+  const d = deps();
+  const logs: Array<Record<string, unknown>> = [];
+  d.log = (_msg: string, data?: Record<string, unknown>) => { logs.push(data ?? {}); };
+  const at = (headers: Record<string, string>) => ({ rawPath: '/mcp', headers, body: '{}', requestContext: { http: { method: 'POST', sourceIp: '203.0.113.9' } } });
+  await handler(at({}), d);
+  await handler(at({ Authorization: 'not-a-bearer-0123456789abcdef' }), d);
+  await handler(at({ Authorization: 'Bearer wrong-key-0123456789abcdef' }), d);
+  assert.deepEqual(logs.map((l) => l.header), ['missing', 'no-bearer-prefix', 'bearer']);
+  assert.ok(!JSON.stringify(logs).includes('0123456789abcdef'), 'no part of the header value is logged');
+});
