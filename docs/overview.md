@@ -94,7 +94,24 @@ chartbeat room rm office --yes
 
 - **A push** shows full screen for its seconds (default 60, at most 300), then the screen goes back to its rotation. `push` defaults to priority `info`, which waits its turn; `immediate` shows at once without a frame; `warning` and `critical` show as alerts with a frame. `alert` is `push` with priority `warning`. A push that hasn't started by its expiry (default 10 minutes) is dropped. Each key can push once every 2 seconds.
 - **Dashboard items** rotate on the screens. `item set` creates one or changes it in place; without content it changes only settings. `--stale-after 2h` puts a "stale" badge on the item if no update arrives in that time, so a stopped job isn't silent. Nothing on the server refreshes items: they change only when something pushes a new version (your cron job, a Task Scheduler entry, or a Claude routine).
-- **Content:** PNG or JPEG (about 4 MB at most), or Markdown or simple HTML, which the server renders to a PNG at each screen's size. Markdown is capped at 20 KB. In Markdown, `![](img:ID)` embeds a picture you pushed earlier.
+- **Content:** PNG or JPEG (about 4 MB at most), or Markdown or simple HTML, which the server renders to a PNG at each screen's size. Markdown is capped at 20 KB. In Markdown, `![](img:ID)` embeds a picture you pushed earlier. See [Sizing content for every screen](#sizing-content-for-every-screen) before writing HTML with inline styles.
+
+### Sizing content for every screen
+
+The server renders Markdown and HTML separately for each screen, at that screen's real pixel size, so a 4K TV gets a 4K picture.
+
+- **What scales by itself:** body text is 1/30 of the screen height and the margins are 5% of the width, sized to read across a room. Headings, lists, tables, code and quotes in Markdown, and the built-in look of HTML tags like `h1`, `p`, `table` and `pre`, are all sized from that base, so they look the same on a laptop and a TV.
+- **When it's too long:** the whole page shrinks to 85%, 70%, then 60% of that size, and only then is cut, with a "more" marker at the bottom. The push or item reports `truncated`.
+- **Inline styles don't scale.** A `style="..."` value is used exactly as written. `font-size: 14px` reads fine at 1080p but is tiny on a 4K screen, and it doesn't shrink with the rest of the page either. Give font sizes, padding and margins in `em` (relative to the base size) or `%` instead: `font-size: 0.8em` is always 80% of the body text. Don't add your own outer background or padding; the renderer already adds the margins and the theme's background.
+- **Pictures aren't redrawn.** A PNG or JPEG you push is only scaled to fit the screen, so a small one looks soft on a large screen. Send it at the screen's size: `chartbeat screens` and the agent's `list_screens` show each screen's width and height.
+
+### How the server learns a screen's size
+
+The screen page reports its own size: the browser window's width and height times the device pixel ratio, which gives physical pixels rather than the smaller size browsers report to pages. A TV browser that says 1920 by 960 at a ratio of 2 is a 3840 by 1920 screen. The size is clamped between 320 by 240 and 7680 by 4320.
+
+The page sends it when it asks to pair, and again each time it opens its connection: at least every 110 minutes (it reconnects just before API Gateway's 2-hour limit), and after any dropped connection or reload. The server keeps the latest size on the screen's record. The page doesn't watch for resizes, so after you resize a browser window or change a TV's display setting, the new size is only used from the next connection. Reload the page, or run `chartbeat screen reload NAME`, to apply it at once.
+
+If text looks tiny or a picture looks blurry on one screen, check that screen's size in `chartbeat screens`, reload it if the size is out of date, and check any inline styles for `px` values.
 
 ### The chartbeat command
 

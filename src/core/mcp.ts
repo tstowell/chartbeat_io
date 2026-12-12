@@ -13,9 +13,9 @@ export const SERVER_INFO = { name: 'chartbeat', version: '1.0.0' };
 
 const roomsSchema = { type: 'array', items: { type: 'string' }, description: 'Room names. Omit for all rooms.' };
 const contentProps = {
-  image: { type: 'string', description: 'Base64 PNG or JPEG, up to about 4 MB decoded' },
-  markdown: { type: 'string', description: 'Markdown, rendered on the server (up to 20 KB)' },
-  html: { type: 'string', description: 'A small HTML page in the limited form the renderer handles (up to 20 KB)' },
+  image: { type: 'string', description: 'Base64 PNG or JPEG, up to about 4 MB decoded. Shown scaled to fit, not redrawn, so send it at the screen\'s pixel size (list_screens) or it looks soft on a large screen.' },
+  markdown: { type: 'string', description: 'Markdown, rendered on the server at each screen\'s pixel size (up to 20 KB). Text, headings and tables scale with the screen.' },
+  html: { type: 'string', description: 'A small HTML page in the limited form the renderer handles (up to 20 KB), rendered at each screen\'s pixel size. Inline style values are used as written: give font sizes, padding and margins in em or %, never px, which stays the same size and looks tiny on a 4K screen. Don\'t add an outer background or padding; the renderer adds margins and the theme background.' },
   theme: { type: 'string', enum: ['light', 'dark', 'auto'] },
 };
 
