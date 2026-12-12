@@ -65,7 +65,11 @@
       } catch (e) {
         setText('pairCode', '----');
         setText('pairNumber', '--');
-        setText('pairNote', e.status === 429 ? 'Too many screens asking to pair. Trying again in a minute.' : 'Can’t reach chartbeat. Trying again in a minute.');
+        setText('pairTell', '');
+        setText('pairRun', '');
+        setText('pairNote', e.status !== 429 ? 'Can’t reach chartbeat. Trying again in a minute.'
+          : e.message === 'too_many_waiting' ? 'Too many screens waiting to pair. Trying again in a minute.'
+          : 'Too many pairing tries from this network. Trying again in a minute.');
         await sleep(60000);
         continue;
       }

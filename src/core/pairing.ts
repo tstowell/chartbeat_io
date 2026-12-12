@@ -52,7 +52,7 @@ export async function startPairing(d: Deps, body: Item, sourceIp: string) {
   const n = await d.table.add(`RATE#pairstart#${sourceIp}`, String(windowOf(d)), 'count', 1, expiry(d, PAIR_SECONDS * 2));
   if (n > STARTS_PER_ADDRESS) throw new HttpError(429, 'rate_limited', 'Too many pairing starts from this address', {}, { 'Retry-After': '60' });
   const waiting = (await d.table.scan({ pkPrefix: 'PAIR#', sk: 'META' })).filter((p) => alive(d, p) && p.status === 'pending');
-  if (waiting.length >= MAX_WAITING) throw new HttpError(429, 'rate_limited', 'Too many screens waiting to pair', {}, { 'Retry-After': '60' });
+  if (waiting.length >= MAX_WAITING) throw new HttpError(429, 'too_many_waiting', 'Too many screens waiting to pair', {}, { 'Retry-After': '60' });
 
   const deviceCode = secret(d);
   const number = 10 + (d.random(1)[0] % 90);

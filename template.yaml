@@ -488,7 +488,7 @@ Resources:
         ThrottlingBurstLimit: 10
       AccessLogSettings:
         DestinationArn: !GetAtt HttpAccessLogs.Arn
-        Format: '{"time":"$context.requestTime","ip":"$context.identity.sourceIp","route":"$context.routeKey","status":"$context.status","error":"$context.authorizer.error","latency":"$context.responseLatency"}'
+        Format: '{"requestId":"$context.requestId","time":"$context.requestTime","ip":"$context.identity.sourceIp","route":"$context.routeKey","status":"$context.status","error":"$context.authorizer.error","latency":"$context.responseLatency"}'
       Tags:
         project: chartbeat
 
@@ -541,7 +541,7 @@ Resources:
         ThrottlingBurstLimit: 5
       AccessLogSettings:
         DestinationArn: !GetAtt McpAccessLogs.Arn
-        Format: '{"time":"$context.requestTime","ip":"$context.identity.sourceIp","route":"$context.routeKey","status":"$context.status","latency":"$context.responseLatency"}'
+        Format: '{"requestId":"$context.requestId","time":"$context.requestTime","ip":"$context.identity.sourceIp","route":"$context.routeKey","status":"$context.status","latency":"$context.responseLatency"}'
       Tags:
         project: chartbeat
 

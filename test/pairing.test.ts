@@ -109,10 +109,12 @@ test('pair/start is capped per address and in total', async () => {
   for (let i = 0; i < 5; i++) assert.equal((await api(d, 'POST', '/pair/start', { body: {}, ip: '192.0.2.1' })).status, 200);
   const sixth = await api(d, 'POST', '/pair/start', { body: {}, ip: '192.0.2.1' });
   assert.equal(sixth.status, 429);
+  assert.equal(sixth.json.error, 'rate_limited', 'the per-address limit');
   assert.equal(sixth.headers['Retry-After'], '60');
   for (let i = 0; i < 15; i++) await api(d, 'POST', '/pair/start', { body: {}, ip: `192.0.2.${10 + i}` });
   const over = await api(d, 'POST', '/pair/start', { body: {}, ip: '192.0.2.200' });
   assert.equal(over.status, 429, 'at most 20 waiting');
+  assert.equal(over.json.error, 'too_many_waiting', 'a different code, so the page can say which limit it hit');
 });
 
 test('names are unique unless replace, and rooms must exist', async () => {

@@ -23,7 +23,12 @@ export async function handle(event: HttpEventV2, d: Deps): Promise<McpResult> {
   for (const [k, v] of Object.entries(event.headers ?? {})) if (v !== undefined) headers[k.toLowerCase()] = v;
   const who = await checkSenderKey(d, bearer(headers.authorization));
   if (!who) {
-    d.log('mcp unauthorized', { ip: event.requestContext.http.sourceIp });
+    // Never the header's value: only whether it came and had the Bearer prefix, so a misconfigured client can be told apart.
+    const auth = headers.authorization;
+    d.log('mcp unauthorized', {
+      ip: event.requestContext.http.sourceIp,
+      header: auth === undefined ? 'missing' : /^\s*Bearer\s/i.test(auth) ? 'bearer' : 'no-bearer-prefix',
+    });
     return json(401, { error: 'unauthorized', message: 'Send Authorization: Bearer <key>' }, { 'www-authenticate': 'Bearer realm="chartbeat"' });
   }
   const body = event.body ? Buffer.from(event.body, event.isBase64Encoded ? 'base64' : 'utf8').toString('utf8') : '';

@@ -56,7 +56,7 @@ Node 22 and Python 3.8+.
 ```bash
 npm ci
 npm run typecheck          # tsc, no output means clean
-npm test                   # 59 server tests (node --test)
+npm test                   # 60 server tests (node --test)
 npm run test:cli           # 13 tests of the chartbeat command against the mock server
 npm run build              # dist/<function>/ for each function (x64 binaries on an x64 machine: build for real in step 12)
 npm run mock               # API on http://localhost:8787/v1, keys owner-test-key-0123456789abcdef and agent-test-key-0123456789abcdef
@@ -66,16 +66,85 @@ With the mock running, `CHARTBEAT_URL=http://localhost:8787/v1 CHARTBEAT_KEY=own
 
 To check the template: `pip install cfn-lint && cfn-lint template.yaml` (passes with no findings).
 
+## Before you start
+
+Three things are easier to sort out before the walkthrough: DNS for your domain in Route 53, the tools on the machine you deploy from, and a short-lived admin sign-in. Skip any part you already have.
+
+### Move your domain's DNS to Route 53 (optional, but simplest)
+
+chartbeat works with DNS anywhere, but with Route 53 the deploy creates and validates the four records itself. The domain can stay registered where it is; only the name servers change.
+
+1. **DNSSEC.** If it's on at your current DNS host, remove the DS record at your registrar, wait about a day, then turn DNSSEC off at the old host. Skipping this can take the domain offline when the name servers change.
+2. **Export your records** from the current DNS host (most have an export to a zone file). Note any MX and TXT records if the domain receives mail.
+3. **Create the hosted zone:**
+
+```bash
+aws route53 create-hosted-zone --name example.com --caller-reference $(date +%s) --query '[HostedZone.Id,DelegationSet.NameServers]'
+```
+
+   The zone ID (the part after `/hostedzone/`) is `ZONE` in step 1.
+4. **Import the records:** in the Route 53 console, open the zone, Import zone file, and paste the export with its NS and SOA lines removed.
+5. **Switch name servers:** at your registrar, replace the name servers with the four `awsdns` ones from step 3.
+6. **Check:** `dig NS example.com +short` shows the awsdns servers. That can take hours (up to 48). Then delete the zone at the old host. A hosted zone costs $0.50 a month.
+
+### Set up your workstation (Debian or Ubuntu)
+
+```bash
+sudo apt install -y curl unzip git python3 podman podman-docker qemu-user-binfmt
+```
+
+`podman-docker` makes the `docker` commands in this README run on Podman; it prints an "Emulate Docker CLI" line each time, which is harmless (`sudo touch /etc/containers/nodocker` hides it). `qemu-user-binfmt` (or `qemu-user-static`) lets an x86 machine run the arm64 build container. Check it with `docker run --rm --platform linux/arm64 node:22 uname -m`, which should print `aarch64`. Without it, the build in step 12 fails with "Exec format error".
+
+Then install the AWS CLI v2 and the AWS SAM CLI from AWS's official zip files (`awscli-exe-linux-x86_64.zip` and `aws-sam-cli-linux-x86_64.zip`, or the `aarch64`/`arm64` ones on an ARM machine): unzip each and run its `sudo ./install` (for SAM, `sudo ./sam-installation/install` from the folder you unzipped into, per AWS's instructions). Check with `aws --version` and `sam --version`. Set `SAM_CLI_TELEMETRY=0` if you'd rather SAM didn't send usage data. Then `git clone` this repo.
+
+On a Mac, Homebrew has `awscli`, `aws-sam-cli` and `podman` (or use Docker Desktop, which runs arm64 containers already).
+
+### Get a short-lived admin sign-in with IAM Identity Center
+
+The setup steps need admin rights. Rather than an admin access key on disk, use IAM Identity Center, which hands out sessions that expire. All of this is in **US East (N. Virginia)**.
+
+1. **Enable it.** In the console, IAM Identity Center, Enable, and choose the option **with AWS Organizations**. An account-only instance can't give access to AWS accounts. This makes your account the management account of a new organization. Enabling can take several minutes, so this is a good moment to get a coffee. If it seems stuck, check AWS Organizations in another tab, refresh, and confirm you're still in us-east-1.
+2. **Add a user.** Users, Add user, with an email invite. Note the **Username** field: that's what you sign in with, not the email address. Accept the invite, set a password and register an MFA device.
+   - Passwords must be 8 to 64 characters. If a password manager's generated password is refused, keep it at 64 characters or fewer and leave out `|`, `<`, `>` and similar symbols.
+3. **Create a permission set.** Permission sets, Create, Predefined, AdministratorAccess, with the 1-hour session.
+4. **Assign it.** Permission sets are assigned from the **AWS accounts** page (under Multi-account permissions), not from the permission set itself: tick your account, Assign users or groups, pick the user, pick AdministratorAccess, Submit. If there's no AWS accounts page, the instance was created as account-only: delete it and enable again with Organizations.
+5. **Copy the access portal URL** from the Identity Center dashboard (it ends in `awsapps.com/start`).
+6. **Set up the CLI profile:**
+
+```bash
+aws configure sso --profile chartbeat-admin
+```
+
+   Give a session name (for example `chartbeat`), the portal URL, region `us-east-1` and the default scopes, then pick the account and the AdministratorAccess role, region `us-east-1` and output `json`. On a machine without a browser, add `--use-device-code`.
+7. **Sign in and check:**
+
+```bash
+aws sso login --profile chartbeat-admin
+export AWS_PROFILE=chartbeat-admin
+aws sts get-caller-identity
+```
+
+   Expect an `AWSReservedSSO_AdministratorAccess` role. Set `AWS_PROFILE` in the terminal you're working in, not in your shell's startup file, so admin isn't your default.
+
+If the portal says "We couldn't verify your credentials":
+
+- Sign in at the access portal URL, not the AWS console sign-in page.
+- Use the Identity Center **username**, not your email address.
+- Reset the password with **Send an email to the user** (Users, the user, Reset password). The one-time password option may not work.
+- Look in your spam folder for mail from `no-reply@signin.aws` and `no-reply@login.awsapps.com`.
+
 ## Setup walkthrough
 
-Steps 0 to 17 take you from an AWS account to working screens. Steps 1 to 11, 13 and 14 are run once, signed in as an admin in your account, with the AWS CLI v2. Step 12 runs with the `chartbeat-deploy` profile, by you or your agent. Steps 15 to 17 need no admin rights except the spend-stop test. Step 2 starts the tag's clock: do steps 3 to 7 and 10 to 12 while it appears and activates (up to 48 hours); only steps 9 and 13 need it active.
+Steps 0 to 17 take you from an AWS account to working screens. Steps 1 to 11, 13 and 14 are run once, signed in as an admin in your account, with the AWS CLI v2. Step 12 runs with the `chartbeat-deploy` profile, by you or your agent. Steps 15 to 17 need no admin rights except the spend-stop test.
 
-Keep admin out of your default AWS profile. Sign in as admin for the setup steps with a short session (IAM Identity Center's `aws sso login`, or a role that needs MFA) and let it expire.
+Plan on two sittings. The cost allocation tag (step 8) can only be turned on once AWS Billing has seen it on a resource, which takes up to a day or two after step 2, and the budget (step 9), the budget action in step 13 and the anomaly alerts (step 14) all depend on it. On day one, do steps 1 to 7, 10 to 12, the CloudFront part of step 13, and 15 to 17 (skipping the spend-stop and budget tests). Come back for steps 8, 9, the budget action and 14.
+
+Keep admin out of your default AWS profile. Sign in as admin for the setup steps with a short session (IAM Identity Center's `aws sso login`, as in Before you start, or a role that needs MFA) and let it expire.
 
 ### Step 0: What you need
 
-- Admin access to the account, the AWS CLI v2, and AWS SAM CLI for step 12.
-- Docker or Podman, for the credential-free build in step 12.
+- Admin access to the account, the AWS CLI v2, and AWS SAM CLI for step 12 (see Before you start).
+- Docker or Podman, for the credential-free build in step 12, able to run arm64 containers.
 - An email address for alerts.
 - A domain you control. chartbeat uses four names under it: `api.`, `ws.`, `mcp.` and `screen.` (the examples below use `example.com`).
 - Whether that domain's DNS is in Route 53, and if so its hosted zone ID (Route 53, Hosted zones). If it isn't, delete the three Dns statements from `chartbeat-cfn-exec-edge.json`.
@@ -180,7 +249,7 @@ Check: run the two list commands again and every resource shows a project tag. T
 ```bash
 aws iam create-user --user-name chartbeat-launcher --path /chartbeat-admin/ --tags Key=project,Value=chartbeat
 aws iam put-user-policy --user-name chartbeat-launcher --policy-name assume-deployer-only --policy-document file://chartbeat-launcher-policy.json
-aws iam create-access-key --user-name chartbeat-launcher
+aws iam wait user-exists --user-name chartbeat-launcher && sleep 10
 aws iam create-role --role-name chartbeat-deployer --path /chartbeat-admin/ --assume-role-policy-document file://chartbeat-deployer-trust.json --max-session-duration 3600 --tags Key=project,Value=chartbeat
 aws iam create-policy --policy-name chartbeat-deployer --path /chartbeat-admin/ --policy-document file://chartbeat-deployer-policy.json
 aws iam attach-role-policy --role-name chartbeat-deployer --policy-arn arn:aws:iam::$ACCT:policy/chartbeat-admin/chartbeat-deployer
@@ -188,20 +257,24 @@ aws iam create-policy --policy-name chartbeat-deployer-webfiles --path /chartbea
 aws iam attach-role-policy --role-name chartbeat-deployer --policy-arn arn:aws:iam::$ACCT:policy/chartbeat-admin/chartbeat-deployer-webfiles
 ```
 
-The last two lines give the deployer one small extra policy for publishing the screen page: write files to `chartbeat-web-ACCOUNT` and clear the CloudFront cache of chartbeat-tagged distributions. Nothing else.
+The wait matters: the deployer role trusts the launcher user, and IAM refuses that trust ("Invalid principal") if the user is only a second old. If create-role fails that way anyway, run it and the attach lines again. The last two lines give the deployer one small extra policy for publishing the screen page: write files to `chartbeat-web-ACCOUNT` and clear the CloudFront cache of chartbeat-tagged distributions. Nothing else.
 
-Put the access key from create-access-key in `~/.aws/credentials` as profile `chartbeat-launcher`, and add this to `~/.aws/config` with your account ID:
+Now give the launcher an access key and set up the two profiles. These lines write the key straight into `~/.aws/credentials` without showing it. If you ever run `create-access-key` on its own, it prints the secret: never paste that output anywhere, and if you did, delete that key and make a new one.
 
-```ini
-[profile chartbeat-deploy]
-role_arn = arn:aws:iam::ACCOUNT_ID:role/chartbeat-admin/chartbeat-deployer
-source_profile = chartbeat-launcher
-region = us-east-1
+```bash
+read -r AKID SECRET < <(aws iam create-access-key --user-name chartbeat-launcher --query 'AccessKey.[AccessKeyId,SecretAccessKey]' --output text)
+aws configure set aws_access_key_id "$AKID" --profile chartbeat-launcher
+aws configure set aws_secret_access_key "$SECRET" --profile chartbeat-launcher
+unset AKID SECRET
+aws configure set role_arn arn:aws:iam::$ACCT:role/chartbeat-admin/chartbeat-deployer --profile chartbeat-deploy
+aws configure set source_profile chartbeat-launcher --profile chartbeat-deploy
+aws configure set region us-east-1 --profile chartbeat-deploy
+chmod 600 ~/.aws/credentials ~/.aws/config
 ```
 
-Nothing admin goes in the default profile. The launcher needs no MFA code, so its key on disk is enough to deploy, though it can only assume the deployer. Keep it only on the machine you deploy from, with `chmod 600 ~/.aws/credentials`. Never put it in the project folder (the build container would see it), on the Pi or a screen, in the repo, or in a cloud environment's settings. If an agent deploys for you, it does so from that same machine.
+Nothing admin goes in the default profile. The launcher needs no MFA code, so its key on disk is enough to deploy, though it can only assume the deployer. Keep it only on the machine you deploy from. Never put it in the project folder (the build container would see it), on the Pi or a screen, in the repo, or in a cloud environment's settings. If an agent deploys for you, it does so from that same machine.
 
-If you use IAM Identity Center instead of the launcher user, skip the three user commands and point `source_profile` at the permission set's profile.
+If you use IAM Identity Center instead of the launcher user, skip the user commands and the access key, set LAUNCHER (step 1) to the permission set's role, and point `source_profile` at that permission set's profile.
 
 Check:
 
@@ -211,7 +284,7 @@ aws dynamodb list-tables --profile chartbeat-deploy
 aws s3 ls --profile chartbeat-launcher
 ```
 
-The first shows assumed-role/chartbeat-deployer. The second and third fail with AccessDenied, which is what you want.
+The first shows assumed-role/chartbeat-deployer. The second and third fail with AccessDenied, which is what you want: the deploy identity can do nothing but deploy.
 
 ### Step 7: Create the budget action's role
 
@@ -231,7 +304,7 @@ aws ce list-cost-allocation-tags --tag-keys project --type UserDefined
 aws ce update-cost-allocation-tags-status --cost-allocation-tags-status TagKey=project,Status=Active
 ```
 
-If the first command returns nothing, the key hasn't appeared yet; try again later (up to 24 hours after step 2). If this account belongs to an AWS Organization, only the management account can activate it. Check: the list command shows Status Active, which can take up to 24 hours more.
+**This step has to wait.** Billing only learns about the tag from a tagged resource with a charge, so until a day or so after step 2 the first command returns `[]` and the second fails with "Tag keys not found: project". That error just means come back later; it isn't a problem with your setup. If this account belongs to an AWS Organization, only the management account can activate it. Check: the list command shows Status Active, which can take up to 24 hours more. Steps 9, 14 and the budget action in step 13 wait for this.
 
 ### Step 9: Create the budget and its alerts
 
@@ -241,7 +314,7 @@ After step 8, so the tag filter works. `budget.json` is a $10 monthly cost budge
 aws budgets create-budget --account-id $ACCT --budget file://budget.json --notifications-with-subscribers file://notifications.json
 ```
 
-Check: in the console, Budgets, chartbeat-monthly shows a Tag filter of project: chartbeat (user-defined keys show with the user: prefix).
+No output means it worked. Check: in the console, Budgets, chartbeat-monthly shows a Tag filter of project: chartbeat (user-defined keys show with the user: prefix).
 
 If the account has no account-wide budget yet, add one for everything, alerts only. chartbeat-monthly only sees tagged costs.
 
@@ -265,10 +338,16 @@ Test the key alert: run `aws ssm put-parameter --name /chartbeat/keys/alert-test
 
 ### Step 11: Store the API key hashes
 
+Run this in two parts, so the keys are saved before anything clears the screen. First make the two keys and show them:
+
 ```bash
 OWNER_KEY=$(openssl rand -hex 32); AGENT_KEY=$(openssl rand -hex 32)
 echo "Owner: $OWNER_KEY"; echo "Agent: $AGENT_KEY"
-# save both in your password manager now; AWS only ever stores their hashes
+```
+
+Save both in your password manager now. AWS only ever stores their hashes, so there's no way to see them again. Then store the hashes and clear the keys from the terminal:
+
+```bash
 aws ssm put-parameter --name /chartbeat/keys/owner --type String --value "$(printf %s "$OWNER_KEY" | sha256sum | cut -d' ' -f1)" --tags Key=project,Value=chartbeat
 aws ssm put-parameter --name /chartbeat/keys/agent --type String --value "$(printf %s "$AGENT_KEY" | sha256sum | cut -d' ' -f1)" --tags Key=project,Value=chartbeat
 unset OWNER_KEY AGENT_KEY; clear
@@ -276,16 +355,29 @@ unset OWNER_KEY AGENT_KEY; clear
 
 On a Mac, use `shasum -a 256` instead of `sha256sum`. The owner key is yours; the agent key is for an AI agent such as Claude. The functions read exactly these two names (`KEY_NAMES` is `owner,agent`). Keys must be 16 to 512 characters; the 64 hex characters above are fine. Check: `aws ssm get-parameters-by-path --path /chartbeat/keys --query 'Parameters[].Name'` lists both.
 
+If a key was lost before you saved it, make a new one the same way and store its hash with `--overwrite` in place of `--tags` (AWS refuses tags on an overwrite). Each overwrite sends a key-change email, which also tests step 10's alert.
+
 ### Step 12: Deploy
 
 From this folder:
 
 ```bash
-docker run --rm --platform linux/arm64 -v "$PWD":/src -w /src node:22 sh -c 'npm ci --ignore-scripts && CHARTBEAT_REQUIRE_ARM64=1 npm run build'
+docker run --rm --platform linux/arm64 -v "$PWD":/src -w /src node:22 sh -c 'npm ci --ignore-scripts && CHARTBEAT_REQUIRE_ARM64=1 npm run build' && \
 sam deploy --template-file template.yaml --stack-name chartbeat-app --region us-east-1 --s3-bucket chartbeat-artifacts-$ACCT --role-arn arn:aws:iam::$ACCT:role/chartbeat-admin/chartbeat-cfn-exec --capabilities CAPABILITY_NAMED_IAM --parameter-overrides AlertsTopicArn=$TOPIC DomainName=$DOMAIN HostedZoneId=$ZONE --tags project=chartbeat --profile chartbeat-deploy
 ```
 
-The first line builds in a throwaway container that sees only the project folder: no AWS credentials, no home folder. Pin the node image by its digest once you've picked a version, and read the lockfile diff whenever it changes. `npm run build` bundles each function with esbuild into its own folder under `dist/`, which the template's `CodeUri` points at, so `sam deploy` only zips and uploads; there's no `sam build` on your machine. `--platform linux/arm64` picks the arm64 binaries for Lambda, and runs slowly under emulation on an Intel machine. `CHARTBEAT_REQUIRE_ARM64=1` makes the build fail if the arm64 binaries for sharp and resvg aren't there, so an x64 build can't reach Lambda by mistake.
+The first line builds in a throwaway container that sees only the project folder: no AWS credentials, no home folder. Pin the node image by its digest once you've picked a version, and read the lockfile diff whenever it changes. `npm run build` bundles each function with esbuild into its own folder under `dist/`, which the template's `CodeUri` points at, so `sam deploy` only zips and uploads; there's no `sam build` on your machine. `--platform linux/arm64` picks the arm64 binaries for Lambda, and runs slowly under emulation on an Intel machine. `CHARTBEAT_REQUIRE_ARM64=1` makes the build fail if the arm64 binaries for sharp and resvg aren't there, so an x64 build can't reach Lambda by mistake. The `&&` stops the deploy if the build failed.
+
+The deploy then sits quietly for 8 to 10 minutes while the certificate is validated and CloudFront is set up. That's normal.
+
+If the first deploy fails, the stack ends in ROLLBACK_COMPLETE or ROLLBACK_FAILED, and a stack in either state can't be updated. Read the first CREATE_FAILED reason (`aws cloudformation describe-stack-events --stack-name chartbeat-app --query 'StackEvents[?ResourceStatus==`CREATE_FAILED`].[LogicalResourceId,ResourceStatusReason]' --output text --profile chartbeat-deploy`), fix it, then delete the stack and deploy again:
+
+```bash
+aws cloudformation delete-stack --stack-name chartbeat-app --role-arn arn:aws:iam::$ACCT:role/chartbeat-admin/chartbeat-cfn-exec --profile chartbeat-deploy
+aws cloudformation wait stack-delete-complete --stack-name chartbeat-app --profile chartbeat-deploy
+```
+
+After a rollback, `aws acm list-certificates --region us-east-1` may show a leftover certificate for your four names; delete it if the stack didn't. CloudFormation requests the certificate before it tags it, which is why the exec role may request certificates for your four names and read any certificate, but delete only tagged ones.
 
 Deploy with SAM as above. With CDK, the default bootstrap gives CloudFormation AdministratorAccess, which would undo the exec role's limits.
 
@@ -293,12 +385,12 @@ Leave out `HostedZoneId=$ZONE` if the DNS isn't in Route 53; then copy the certi
 
 Optional parameters: `PairNumberMaxTries` (default 3), `ScreenTokenMaxAgeDays` (default 0, never expire), `ScreenWebAclArn` (step 13).
 
-Then publish the screen page:
+Then publish the screen page. The page build has no dependencies, so it runs in the same node:22 image at your machine's own platform, with no emulation; with Node 22 installed you can run `npm run build:web` directly instead.
 
 ```bash
-npm run build:web -- --account $ACCT --region us-east-1 --domain $DOMAIN
-DIST=$(aws cloudformation describe-stacks --stack-name chartbeat-app --query "Stacks[0].Outputs[?OutputKey=='ScreenDistributionId'].OutputValue" --output text --profile chartbeat-deploy)
-aws s3 sync dist-web/ s3://chartbeat-web-$ACCT/ --delete --profile chartbeat-deploy
+docker run --rm -v "$PWD":/src -w /src node:22 npm run build:web -- --account $ACCT --region us-east-1 --domain $DOMAIN && \
+DIST=$(aws cloudformation describe-stacks --stack-name chartbeat-app --query "Stacks[0].Outputs[?OutputKey=='ScreenDistributionId'].OutputValue" --output text --profile chartbeat-deploy) && \
+aws s3 sync dist-web/ s3://chartbeat-web-$ACCT/ --delete --profile chartbeat-deploy && \
 aws cloudfront create-invalidation --distribution-id $DIST --paths '/*' --profile chartbeat-deploy
 ```
 
@@ -307,18 +399,18 @@ Checks:
 ```bash
 aws cloudformation describe-stacks --stack-name chartbeat-app --query 'Stacks[0].StackStatus' --profile chartbeat-deploy
 aws resourcegroupstaggingapi get-resources --tag-filters Key=project,Values=chartbeat --query 'ResourceTagMappingList[].ResourceARN'
-aws iam list-roles --path-prefix /chartbeat-app/ --query 'Roles[].[RoleName,PermissionsBoundary.PermissionsBoundaryArn]' --output text
+for r in api authorizer mcp render ws; do aws iam get-role --role-name chartbeat-$r-fn --query 'Role.[RoleName,PermissionsBoundary.PermissionsBoundaryArn]' --output text; done
 curl -s -o /dev/null -w '%{http_code}\n' https://api.$DOMAIN/v1/dashboard
 curl -s -o /dev/null -w '%{http_code}\n' -X POST https://mcp.$DOMAIN/mcp
 ```
 
-Expect CREATE_COMPLETE, every resource tagged, all five roles showing the boundary, and 401 from both curl lines.
+Expect CREATE_COMPLETE, every resource tagged (IAM roles never show in the tagging list; that's normal), all five roles showing the boundary, and 401 from both curl lines.
 
 Every later deploy is the same two commands plus the web page lines. Each one sends a code-change email; a code-change email you didn't cause is the warning sign (see Running it).
 
 ### Step 13: Budget action and the CloudFront cost cap
 
-This comes after the first deploy because the action names the app roles, which only exist once the stack does.
+This comes after the first deploy because the action names the app roles, which only exist once the stack does, and after step 9, because it attaches to the budget.
 
 ```bash
 aws budgets create-budget-action --account-id $ACCT --budget-name chartbeat-monthly --notification-type ACTUAL --action-type APPLY_IAM_POLICY --action-threshold ActionThresholdValue=150,ActionThresholdType=PERCENTAGE --definition file://action-definition.json --execution-role-arn arn:aws:iam::$ACCT:role/chartbeat-admin/chartbeat-budget-action --approval-model AUTOMATIC --subscribers SubscriptionType=EMAIL,Address=$EMAIL
@@ -326,27 +418,33 @@ aws budgets create-budget-action --account-id $ACCT --budget-name chartbeat-mont
 
 Check: `aws budgets describe-budget-actions-for-budget --account-id $ACCT --budget-name chartbeat-monthly --query 'Actions[].[ActionId,Status]'` shows STANDBY. Note the action ID for undoing it later.
 
-Then the CloudFront cost cap: a web ACL with one rate rule (block any address over 300 requests in 5 minutes), and the screen distribution and web ACL on CloudFront's Free flat-rate plan, which has no overage charges.
+Then the CloudFront cost cap: a web ACL with one rate rule (block any address over 300 requests in 5 minutes), and the screen distribution and web ACL on CloudFront's Free flat-rate plan, which has no overage charges. This part doesn't need the budget, so it can be done on day one. A distribution must already have its web ACL before it can join the plan, so create the web ACL first:
 
 ```bash
 WEBACL=$(aws wafv2 create-web-acl --name chartbeat-screen --scope CLOUDFRONT --region us-east-1 --default-action Allow={} --rules file://waf-rules.json --visibility-config SampledRequestsEnabled=true,CloudWatchMetricsEnabled=true,MetricName=chartbeat-screen --tags Key=project,Value=chartbeat --query Summary.ARN --output text)
+echo $WEBACL
+```
+
+Deploy again (the `sam deploy` line from step 12) with `ScreenWebAclArn=$WEBACL` added to `--parameter-overrides`, and keep it on every later deploy, so the template keeps the web ACL on the distribution. Then subscribe the distribution and the web ACL to the Free plan:
+
+```bash
 DIST=$(aws cloudfront list-distributions --query "DistributionList.Items[?Aliases.Items[0]=='screen.$DOMAIN'].ARN" --output text)
 aws pricing-plan-manager create-subscription --plan-family CloudFront --plan-tier FREE --resource-arns $DIST $WEBACL --region us-east-1
 ```
 
-The template takes the web ACL as a parameter: deploy again (the `sam deploy` line from step 12) with `ScreenWebAclArn=$WEBACL` added to `--parameter-overrides`, and keep it on every later deploy, so the template keeps the web ACL on the distribution.
+If that says the resources aren't eligible, check that the redeploy finished with the web ACL on the distribution. Other causes: an account still on the AWS Free Tier can't use the plan, and an account can have at most 3 Free plans. The CloudFront console (the distribution's pricing plan) is a fallback; its subscription can take a while to finish.
 
-Check: in the CloudFront console, the distribution shows the Free plan and the chartbeat-screen web ACL. If the Free plan isn't available on your account (an account still on the AWS Free Tier can't use one, and an account can have 3), keep the web ACL and the alarm without it.
+Check: in the CloudFront console, the distribution shows the Free plan and the chartbeat-screen web ACL. If the Free plan isn't available on your account, keep the web ACL and the alarm without it.
 
 ### Step 14: Cost anomaly alerts
 
-In the console: Billing and Cost Management, Cost Anomaly Detection, Create monitor. Choose a custom monitor on a cost allocation tag, project = chartbeat, then an alert subscription: daily summary, threshold 5 dollars total impact, your email. Check: the monitor shows as active.
+This needs the cost allocation tag from step 8 to be active, so it usually waits for your second sitting. In the console: Billing and Cost Management, Cost Anomaly Detection, Create monitor. Choose a custom monitor on a cost allocation tag, project = chartbeat, then an alert subscription: daily summary, threshold 5 dollars total impact, your email. Check: the monitor shows as active.
 
 ### Step 15: Connect your agent to the MCP server
 
 These steps are for Claude. Any MCP client that can send an `Authorization: Bearer` header works the same way. Use the agent key from step 11.
 
-- **claude.ai** (the connector then also works in the desktop and phone apps): Customize, Connectors, + Add, Add custom connector. Server URL `https://mcp.example.com/mcp` (your domain), then Continue. Under Sign-in method, pick **No sign-in**, then under **Request headers** add a header named `Authorization` whose value is `Bearer`, a space and the agent key. Custom connectors with request headers are a beta feature: if you don't see the option, check that your Claude plan includes custom connectors, and on a Team or Enterprise plan an organization Owner may need to add the connector for you. These settings can't be edited later; to change them, remove the connector and add it again. Then turn the connector on in a chat.
+- **claude.ai** (the connector then also works in the desktop and phone apps): Customize, Connectors, + Add, Add custom connector. Server URL `https://mcp.example.com/mcp` (your domain), then Continue. The form may show "Sign in now" with "Detected" beside it, because the server answers unauthenticated requests with a 401; ignore that. Under Sign-in method, pick **No sign-in**, then under **Request headers** add a header named `Authorization` whose value is exactly `Bearer <agent key>`: the word Bearer, one space, the key, and nothing else. Custom connectors with request headers are a beta feature: if you don't see the option, check that your Claude plan includes custom connectors, and on a Team or Enterprise plan an organization Owner may need to add the connector for you. These settings can't be edited later; to change them, remove the connector and add it again. Then turn the connector on in a chat.
 - **Claude Code**, in a terminal where `CHARTBEAT_KEY` holds the agent key (add `--scope user` to make it available in every project; the default is this project only):
 
 ```bash
@@ -354,7 +452,7 @@ claude mcp add --transport http chartbeat https://mcp.$DOMAIN/mcp --header "Auth
 claude mcp list
 ```
 
-Check: `claude mcp list` shows chartbeat as connected. Without the header, Claude Code would try an OAuth sign-in, which this server doesn't offer. To share it through a project's `.mcp.json` instead, write the header as `"Authorization": "Bearer ${CHARTBEAT_KEY}"` and Claude Code fills in the key from the environment, so it stays out of the file. In claude.ai, asking "list my screens" should use list_screens.
+Check: `claude mcp list` shows chartbeat as connected. Without the header, Claude Code would try an OAuth sign-in, which this server doesn't offer. To share it through a project's `.mcp.json` instead, write the header as `"Authorization": "Bearer ${CHARTBEAT_KEY}"` and Claude Code fills in the key from the environment, so it stays out of the file. In claude.ai, asking "list my screens" should use list_screens. The very first call after a quiet spell can fail with "Service Unavailable" while the function starts; ask again. If calls keep failing as unauthorized, the MCP function's log (`/aws/lambda/chartbeat-mcp`) says whether the Authorization header arrived and whether it started with `Bearer`, never the key itself.
 
 The server has the ten tools listed under Using chartbeat.
 
@@ -363,13 +461,13 @@ The server has the ten tools listed under Using chartbeat.
 On each machine (Mac, Linux, Raspberry Pi):
 
 ```bash
+mkdir -p ~/.local/bin ~/.config/chartbeat
 install -m 755 chartbeat-cli/chartbeat.py ~/.local/bin/chartbeat
-mkdir -p ~/.config/chartbeat
 printf '[chartbeat]\nkey = PASTE_KEY_HERE\nurl = https://api.example.com/v1\n' > ~/.config/chartbeat/config.ini
 chmod 600 ~/.config/chartbeat/config.ini
 ```
 
-Then edit the file to paste your key and put your own domain in the url (the command has no default address, so a key is never sent anywhere you didn't set). On a Mac or Linux machine, `pipx install ./chartbeat-cli` works too. On Windows, `py -m pip install --user pipx`, then `py -m pipx install .\chartbeat-cli` from the repo folder, and put the same config.ini in `%APPDATA%\chartbeat\`. Use the owner key on your machines and the agent key wherever your agent runs the command, so each can be revoked alone.
+Then open the file in an editor (for example `nano ~/.config/chartbeat/config.ini`), paste your key and put your own domain in the url. Pasting it in an editor keeps the key out of your shell history. The command has no default address, so a key is never sent anywhere you didn't set. If `chartbeat` isn't found, `~/.local/bin` isn't on your PATH: add `export PATH="$HOME/.local/bin:$PATH"` to your shell's startup file and open a new terminal. On a Mac or Linux machine, `pipx install ./chartbeat-cli` works too. On Windows, `py -m pip install --user pipx`, then `py -m pipx install .\chartbeat-cli` from the repo folder, and put the same config.ini in `%APPDATA%\chartbeat\`. Use the owner key on your machines and the agent key wherever your agent runs the command, so each can be revoked alone.
 
 Check: `chartbeat screens` lists your screens and exits with 0.
 
@@ -488,7 +586,7 @@ The first tap makes the page full screen. It keeps the display awake where the b
 
 ### Pairing a screen
 
-1. Open the screen page. With no saved token, it shows an eight-digit code in two groups (like `4821-0937`), a two-digit number beside it, both ways to pair it, and a bar counting down 10 minutes.
+1. Open the screen page. With no saved token, it shows an eight-digit code in two groups (like `4821-0937`), a two-digit number beside it, both ways to pair it, and a bar counting down 10 minutes. You'll approve it with the agent (step 15) or the chartbeat command (step 16), so set up one of those first. Don't reload the page over and over: each load starts a new pairing, and after 5 in 10 minutes from one network the page says "Too many pairing tries from this network" and waits a minute before it tries again.
 2. Pair it in one step, with either key:
    - Tell Claude: "pair screen 4821 0937, number 42, as living room TV in the home room". Claude asks before it runs pair_screen.
    - Or run: `chartbeat pair approve 4821-0937 42 --name living-room-tv --title "Living room TV" --room home`
@@ -501,6 +599,7 @@ Rules:
 - If the number is wrong, nothing is paired. Three wrong numbers end that pairing; the screen shows a new code and you get an email.
 - If nobody approves within 10 minutes, the screen starts over with a new code by itself. If a pairing is approved but the screen never collects its token within 10 minutes, nothing is paired and you get an email.
 - Five unknown or expired codes in 10 minutes lock approval for 10 minutes (exit 8, HTTP 423).
+- One network can start 5 pairings in 10 minutes, and at most 20 screens can wait to pair at once. Either limit answers 429, and the page says which and tries again in a minute.
 - `chartbeat pair list` shows screens waiting to be paired. `chartbeat screens` lists every screen with when it was paired; unpair any you don't know.
 
 **How long it stays paired.** By default, for good: through reboots, power cuts and network changes, until you unpair it. The token lives in the page's local storage; the server keeps only its hash. Unpairing (`chartbeat screen unpair NAME`, or asking Claude) sends the screen back to a new pairing code at once; a screen that was off finds out on its next request. If a device clears its storage, it shows a new code: pair it again with `--replace` and the same name. To make tokens expire instead, deploy with `ScreenTokenMaxAgeDays` set; a screen then swaps its token silently at half that age, and one that's off longer than the full age has to pair again.
@@ -713,7 +812,7 @@ Each picks the simplest option.
 
 ## What's tested and what isn't
 
-Tested here: typecheck; 59 server tests (pairing, pushes and priorities, dashboard, rooms, WebSocket tickets and caps, MCP protocol and tools, authorizer routing, handler wiring, the real renderer at 1080p and 4K in both themes, and races between parallel calls); 13 tests of the command against the mock server; the bundles load and answer (MCP 405 and 401, render returns a PNG); an arm64 build copies the arm64 sharp and resvg binaries; `cfn-lint` passes on the template.
+Tested here: typecheck; 60 server tests (pairing, pushes and priorities, dashboard, rooms, WebSocket tickets and caps, MCP protocol and tools, authorizer routing, handler wiring, the real renderer at 1080p and 4K in both themes, and races between parallel calls); 13 tests of the command against the mock server; the bundles load and answer (MCP 405 and 401, render returns a PNG); an arm64 build copies the arm64 sharp and resvg binaries; `cfn-lint` passes on the template.
 
 Only checkable after deploy: that the exec role's policies really allow every resource in the template, certificate validation and DNS, CloudFront and the web page in a real browser and on the TV and Pi, SNS emails, alarms, the budget and spend stop, throttling, and the MCP connector in claude.ai.
 
