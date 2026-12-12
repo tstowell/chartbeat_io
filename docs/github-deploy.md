@@ -30,9 +30,10 @@ export GITHUB_REPO=your-user/your-repo   # the repository that holds the workflo
 cp policies/chartbeat-github-trust.json policies/chartbeat-deployer-trust-github.json ~/chartbeat-iam/ && cd ~/chartbeat-iam
 sed -i "s|<ACCOUNT_ID>|$ACCT|g; s|<LAUNCHER_ARN>|$LAUNCHER|g; s|<GITHUB_REPO>|$GITHUB_REPO|g" chartbeat-github-trust.json chartbeat-deployer-trust-github.json
 grep -l '<' chartbeat-github-trust.json chartbeat-deployer-trust-github.json
+for f in chartbeat-github-trust.json chartbeat-deployer-trust-github.json; do echo $f; aws accessanalyzer validate-policy --policy-type RESOURCE_POLICY --validate-policy-resource-type AWS::IAM::AssumeRolePolicyDocument --policy-document file://$f --query 'findings[].[findingType,issueCode]' --output text; done
 ```
 
-The repository name is case-sensitive and must match GitHub's exactly. Check: grep prints nothing.
+The repository name is case-sensitive and must match GitHub's exactly. Check: grep prints nothing, and no ERROR or SECURITY_WARNING lines appear.
 
 ### 2. Add GitHub as an identity provider
 
