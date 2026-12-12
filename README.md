@@ -4,6 +4,12 @@ Push pictures, Markdown and HTML to the screens around the house, from the `char
 
 Nothing here has been deployed. Every AWS step below is yours to run.
 
+## Architecture
+
+Senders (the `chartbeat` command, Claude over MCP, or any HTTPS client) push to an API Gateway HTTP API or the MCP endpoint, Lambda functions store and render the content in DynamoDB and S3, and each screen's browser page gets it over a WebSocket. Alarms, change alerts and a budget with a spend stop send email to the owner.
+
+See [docs/architecture.md](docs/architecture.md) for the diagrams.
+
 ## What's in the folder
 
 | Path | What it is |
