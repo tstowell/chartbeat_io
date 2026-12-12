@@ -150,7 +150,7 @@ export async function patchScreen(d: Deps, name: string, body: Item) {
   return { name, room: screen.room, title: screen.title, theme: screen.theme ?? 'dark', rotateSeconds: screen.rotateSeconds ?? null };
 }
 
-/** Deletes the screen's token, tells it, closes its sockets and emails Tom. */
+/** Deletes the screen's token, tells it, closes its sockets and emails the owner. */
 export async function unpairScreen(d: Deps, name: string, by: string, why = 'unpaired') {
   const screen = await requireScreen(d, name);
   await d.table.delete(`SCREEN#${name}`, 'META');

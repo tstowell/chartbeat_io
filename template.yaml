@@ -3,7 +3,7 @@ Transform: AWS::Serverless-2016-10-31
 Description: >
   chartbeat: push pictures, Markdown and HTML to screens. Every name starts with chartbeat-,
   everything taggable carries project=chartbeat, and the five app roles live under /chartbeat-app/
-  with the chartbeat-boundary permissions boundary. Deploy with walkthrough step 12 (README).
+  with the chartbeat-boundary permissions boundary. Deploy with step 12 of the README.
 
 Parameters:
   AlertsTopicArn:
@@ -12,8 +12,8 @@ Parameters:
     AllowedPattern: "arn:aws:sns:[a-z0-9-]+:[0-9]{12}:chartbeat-alerts"
   DomainName:
     Type: String
-    Default: chartbeat.io
-    Description: The api., ws., mcp. and screen. hosts go under this domain.
+    Description: Your domain. The api., ws., mcp. and screen. hosts go under it (for example example.com gives api.example.com).
+    AllowedPattern: "[a-z0-9.-]+\\.[a-z]{2,}"
   HostedZoneId:
     Type: String
     Default: ""
@@ -346,7 +346,7 @@ Resources:
           RENDER_FUNCTION: chartbeat-render
           ALERTS_TOPIC_ARN: !Ref AlertsTopicArn
           KEY_PREFIX: /chartbeat/keys/
-          KEY_NAMES: tom,claude
+          KEY_NAMES: owner,agent
           PAIR_NUMBER_MAX_TRIES: !Ref PairNumberMaxTries
           SCREEN_TOKEN_MAX_AGE_DAYS: !Ref ScreenTokenMaxAgeDays
 
@@ -396,7 +396,7 @@ Resources:
         Variables:
           TABLE_NAME: chartbeat-main
           KEY_PREFIX: /chartbeat/keys/
-          KEY_NAMES: tom,claude
+          KEY_NAMES: owner,agent
           SCREEN_TOKEN_MAX_AGE_DAYS: !Ref ScreenTokenMaxAgeDays
 
   RenderFunction:
@@ -580,18 +580,15 @@ Resources:
     Type: AWS::ApiGatewayV2::Route
     Properties: { ApiId: !Ref WsApi, RouteKey: ping, AuthorizationType: NONE, Target: !Sub "integrations/${WsIntegration}" }
 
-  WsDeployment:
-    Type: AWS::ApiGatewayV2::Deployment
+  # AutoDeploy, like the HTTP and MCP stages: any change to the routes goes live with the stack update.
+  # (A fixed AWS::ApiGatewayV2::Deployment would not be redeployed when routes change.)
+  WsStage:
+    Type: AWS::ApiGatewayV2::Stage
     DependsOn: [WsConnectRoute, WsDisconnectRoute, WsPingRoute]
     Properties:
       ApiId: !Ref WsApi
-
-  WsStage:
-    Type: AWS::ApiGatewayV2::Stage
-    Properties:
-      ApiId: !Ref WsApi
       StageName: prod
-      DeploymentId: !Ref WsDeployment
+      AutoDeploy: true
       DefaultRouteSettings:
         ThrottlingRateLimit: 5
         ThrottlingBurstLimit: 10

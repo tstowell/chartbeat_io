@@ -72,7 +72,7 @@ flowchart LR
 ### The flow in words
 
 1. **A screen starts up.** It loads the static page from CloudFront (backed by the private web bucket). If it has no token yet it calls `POST /v1/pair/start` and `/v1/pair/poll`, the only routes with no credential, and shows a pairing code.
-2. **Pairing.** Tom (or Claude) approves it in one step, `pair approve CODE NUMBER`, with either sender key. An alert goes out on every pairing. A new screen goes in the room `main` unless another room is named.
+2. **Pairing.** The owner (or an agent such as Claude) approves it in one step, `pair approve CODE NUMBER`, with either sender key. An alert goes out on every pairing. A new screen goes in the room `main` unless another room is named.
 3. **The screen connects.** With its screen token it asks `POST /v1/screen/ws-ticket` for a ticket that lasts 60 seconds, then opens the WebSocket with that ticket. `chartbeat-ws` records the connection in DynamoDB.
 4. **A sender pushes.** The `chartbeat` command (or any HTTPS client) calls the HTTP API with a bearer key, checked by `chartbeat-authorizer` against hashes in Parameter Store. Claude uses the MCP server instead, which checks the same keys itself.
 5. **Rendering.** Markdown and HTML go to `chartbeat-render`, which returns a PNG. Pictures are stored in the images bucket.
@@ -91,7 +91,7 @@ flowchart LR
   end
 
   Topic["SNS topic<br/>chartbeat-alerts"]
-  Email["Email to Tom"]
+  Email["Email to the owner"]
   Stop["Budget action:<br/>attach chartbeat-spend-stop<br/>(deny everything but logs)<br/>to the app roles"]
 
   Alarms --> Topic

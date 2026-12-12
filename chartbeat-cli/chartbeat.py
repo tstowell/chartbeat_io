@@ -18,7 +18,6 @@ import urllib.request
 from pathlib import Path
 
 __version__ = "1.0.0"
-DEFAULT_URL = "https://api.chartbeat.io/v1"
 EXIT_OK, EXIT_OTHER, EXIT_USAGE, EXIT_AUTH, EXIT_NOT_FOUND, EXIT_CONTENT, EXIT_RATE, EXIT_SERVER, EXIT_CONFLICT = range(9)
 RETRY_WAITS = (2, 5)
 MAX_RETRY_AFTER = 30
@@ -54,7 +53,10 @@ def load_config():
         for k in ("key", "url", "room"):
             if not cfg[k] and section.get(k):
                 cfg[k] = section.get(k).strip()
-    cfg["url"] = (cfg["url"] or DEFAULT_URL).rstrip("/")
+    if not cfg["url"]:
+        # No built-in address, so a key is never sent anywhere you didn't name.
+        raise CliError("No API address: set url = https://api.YOUR-DOMAIN/v1 in %s, or CHARTBEAT_URL" % config_path(), EXIT_AUTH)
+    cfg["url"] = cfg["url"].rstrip("/")
     return cfg
 
 

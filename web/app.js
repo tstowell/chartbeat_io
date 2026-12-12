@@ -2,8 +2,8 @@
 (function () {
   'use strict';
   var CFG = window.CHARTBEAT_CONFIG || {};
-  var API = CFG.api;             // e.g. https://api.chartbeat.io/v1
-  var WS = CFG.ws;               // e.g. wss://ws.chartbeat.io
+  var API = CFG.api;             // e.g. https://api.example.com/v1
+  var WS = CFG.ws;               // e.g. wss://ws.example.com
   var TOKEN_KEY = 'chartbeat.token';
   var ISSUED_KEY = 'chartbeat.tokenIssuedAt';
   var RANK = { info: 0, immediate: 1, warning: 2, critical: 3 };
@@ -170,7 +170,11 @@
 
   async function imageFor(item) {
     var key = item.name + '@' + item.version;
-    if (images[key]) return images[key];
+    if (images[key]) {
+      // A cached picture loads from memory. If the browser dropped it and its 15-minute address has run out,
+      // this fails and the fresh address from the latest state is used instead.
+      try { await load(images[key]); return images[key]; } catch (e) { delete images[key]; }
+    }
     if (!item.url) return null;
     try {
       var img = await load(item.url);
@@ -208,14 +212,14 @@
       $(back).classList.add('on');
       $(front).classList.remove('on');
       front = back;
-      var staleAt = item.staleInSeconds == null ? null : item.staleInSeconds;
-      show('stale', staleAt !== null && staleAt <= 0);
+      // staleAt is server time; serverNow() corrects for this device's clock.
+      show('stale', item.staleAt != null && item.staleAt <= serverNow());
       // preload the next one
       var next = items[(carouselIndex + 1) % items.length];
       if (next && next !== item) imageFor(next);
     }
     var secs = Math.max(5, Number(state.rotateSeconds) || 30);
-    carouselTimer = setTimeout(nextSlide, items.length > 1 || !src ? secs * 1000 : secs * 1000);
+    carouselTimer = setTimeout(nextSlide, secs * 1000);
   }
 
   // ---------- takeover (order on screen) ----------
@@ -384,10 +388,15 @@
 
   // ---------- start ----------
 
+  // Fetch the state every 10 minutes even when no event arrives, so picture addresses stay fresh
+  // and nothing waits for the socket's reconnect to catch up.
+  var periodic = null;
   function begin() {
     show('pairing', false);
     refresh();
     connect();
+    clearInterval(periodic);
+    periodic = setInterval(function () { if (localStorage.getItem(TOKEN_KEY)) refresh(); }, 10 * 60 * 1000);
   }
 
   if (!API || !WS) { message('Not configured', 'config.js is missing the API and WebSocket addresses', 3600000); return; }

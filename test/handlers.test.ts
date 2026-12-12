@@ -1,18 +1,18 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { deps, pair, TOM, CLAUDE } from './helpers.ts';
+import { deps, pair, OWNER, AGENT } from './helpers.ts';
 import { handle as apiHandler, toRequest } from '../src/functions/api/handler.ts';
 import { handle as authorizer } from '../src/functions/authorizer/handler.ts';
 
 test('the authorizer splits keys from screen tokens by route', async () => {
   const d = deps();
   const token = await pair(d, 'tv');
-  const sender = await authorizer({ routeKey: 'POST /v1/{proxy+}', headers: { authorization: `Bearer ${TOM}` } }, d);
-  assert.deepEqual(sender, { isAuthorized: true, context: { principalType: 'sender', name: 'tom' } });
-  assert.equal((await authorizer({ routeKey: 'POST /v1/{proxy+}', identitySource: [`Bearer ${CLAUDE}`] }, d) as any).context.name, 'claude');
+  const sender = await authorizer({ routeKey: 'POST /v1/{proxy+}', headers: { authorization: `Bearer ${OWNER}` } }, d);
+  assert.deepEqual(sender, { isAuthorized: true, context: { principalType: 'sender', name: 'owner' } });
+  assert.equal((await authorizer({ routeKey: 'POST /v1/{proxy+}', identitySource: [`Bearer ${AGENT}`] }, d) as any).context.name, 'agent');
   assert.equal((await authorizer({ routeKey: 'GET /v1/screen/{proxy+}', headers: { authorization: `Bearer ${token}` } }, d) as any).context.name, 'tv');
   assert.equal((await authorizer({ routeKey: 'POST /v1/{proxy+}', headers: { authorization: `Bearer ${token}` } }, d)).isAuthorized, false);
-  assert.equal((await authorizer({ routeKey: 'GET /v1/screen/{proxy+}', headers: { authorization: `Bearer ${TOM}` } }, d)).isAuthorized, false);
+  assert.equal((await authorizer({ routeKey: 'GET /v1/screen/{proxy+}', headers: { authorization: `Bearer ${OWNER}` } }, d)).isAuthorized, false);
   assert.equal((await authorizer({ routeKey: 'GET /v1/{proxy+}', headers: {} }, d)).isAuthorized, false);
   assert.equal((await authorizer({ routeKey: 'GET /v1/{proxy+}', headers: { authorization: 'Basic abc' } }, d)).isAuthorized, false);
 });
@@ -25,22 +25,22 @@ const event = (method: string, path: string, opts: { body?: Buffer; type?: strin
 });
 
 test('the API function reads payload 2.0 events, including base64 bodies', async () => {
-  const r = toRequest(event('POST', '/v1/push', { body: Buffer.from('# hi'), type: 'text/markdown', principal: ['sender', 'tom'], query: 'room=a&room=b' }));
+  const r = toRequest(event('POST', '/v1/push', { body: Buffer.from('# hi'), type: 'text/markdown', principal: ['sender', 'owner'], query: 'room=a&room=b' }));
   assert.equal(r.path, '/push');
   assert.equal(r.headers['content-type'], 'text/markdown');
   assert.equal(r.body.toString(), '# hi');
-  assert.deepEqual(r.principal, { type: 'sender', name: 'tom' });
+  assert.deepEqual(r.principal, { type: 'sender', name: 'owner' });
   assert.deepEqual(r.query.getAll('room'), ['a', 'b']);
   assert.equal(toRequest(event('GET', '/v1/x', { principal: ['admin', 'x'] })).principal, undefined);
 });
 
 test('the API function returns JSON, PNGs as base64, and refuses a missing principal', async () => {
   const d = deps();
-  const ok = await apiHandler(event('POST', '/v1/push', { body: Buffer.from('# hi'), type: 'text/markdown', principal: ['sender', 'tom'] }), d);
+  const ok = await apiHandler(event('POST', '/v1/push', { body: Buffer.from('# hi'), type: 'text/markdown', principal: ['sender', 'owner'] }), d);
   assert.equal(ok.statusCode, 200);
   assert.equal(ok.headers['cache-control'], 'no-store');
   assert.equal(ok.isBase64Encoded, false);
-  const png = await apiHandler(event('POST', '/v1/render', { body: Buffer.from('# hi'), type: 'text/markdown', principal: ['sender', 'tom'] }), d);
+  const png = await apiHandler(event('POST', '/v1/render', { body: Buffer.from('# hi'), type: 'text/markdown', principal: ['sender', 'owner'] }), d);
   assert.equal(png.isBase64Encoded, true);
   assert.equal(Buffer.from(png.body as string, 'base64').subarray(1, 4).toString(), 'PNG');
   const none = await apiHandler(event('GET', '/v1/screens'), d);

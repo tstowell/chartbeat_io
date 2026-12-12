@@ -11,15 +11,16 @@ export interface HttpEventV2 {
   headers?: Record<string, string | undefined>;
   body?: string;
   isBase64Encoded?: boolean;
-  requestContext: { http: { method: string; sourceIp: string }; authorizer?: { lambda?: { principalType?: string; name?: string } } };
+  requestContext: { http: { method: string; sourceIp: string }; authorizer?: { lambda?: { principalType?: string; name?: string; tokenId?: string } } };
 }
 
 export function toRequest(event: HttpEventV2): ApiRequest {
   const headers: Record<string, string> = {};
   for (const [k, v] of Object.entries(event.headers ?? {})) if (v !== undefined) headers[k.toLowerCase()] = v;
   const a = event.requestContext.authorizer?.lambda;
-  const principal: Principal | undefined = a && (a.principalType === 'sender' || a.principalType === 'screen') && a.name
-    ? { type: a.principalType, name: a.name } : undefined;
+  const principal: Principal | undefined = !a?.name ? undefined
+    : a.principalType === 'sender' ? { type: 'sender', name: a.name }
+    : a.principalType === 'screen' ? { type: 'screen', name: a.name, tokenId: a.tokenId } : undefined;
   return {
     method: event.requestContext.http.method.toUpperCase(),
     path: event.rawPath.replace(/^\/v1(?=\/)/, ''),

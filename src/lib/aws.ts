@@ -198,7 +198,7 @@ export function awsDeps(): Deps {
     get sockets() { return (sockets ??= new ApiGatewaySockets(env('WS_ENDPOINT'))); },
     get renderer() { return (renderer ??= new LambdaRenderer(env('RENDER_FUNCTION', 'chartbeat-render'))); },
     get alerts() { return (alerts ??= new SnsAlerts(process.env.ALERTS_TOPIC_ARN)); },
-    get keys() { return (keys ??= new SsmKeys(env('KEY_PREFIX', '/chartbeat/keys/'), env('KEY_NAMES', 'tom,claude').split(',').map((s) => s.trim()).filter(Boolean))); },
+    get keys() { return (keys ??= new SsmKeys(env('KEY_PREFIX', '/chartbeat/keys/'), env('KEY_NAMES', 'owner,agent').split(',').map((s) => s.trim()).filter(Boolean))); },
     config: {
       pairNumberMaxTries: Number(process.env.PAIR_NUMBER_MAX_TRIES ?? 3) || 3,
       screenTokenMaxAgeDays: Number(process.env.SCREEN_TOKEN_MAX_AGE_DAYS ?? 0) || 0,

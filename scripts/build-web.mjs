@@ -1,4 +1,4 @@
-// npm run build:web -- --account 123456789012 --region us-east-1 [--domain chartbeat.io] [--out dist-web]
+// npm run build:web -- --account ACCOUNT_ID --region us-east-1 --domain example.com [--out dist-web]
 // Writes the screen page with config.js and a Content-Security-Policy naming the exact images bucket host.
 import fs from 'node:fs';
 import path from 'node:path';
@@ -6,10 +6,10 @@ import path from 'node:path';
 const args = Object.fromEntries(process.argv.slice(2).reduce((a, v, i, all) => (v.startsWith('--') ? [...a, [v.slice(2), all[i + 1]]] : a), []));
 const account = args.account ?? process.env.ACCT;
 const region = args.region ?? process.env.REGION;
-const domain = args.domain ?? process.env.DOMAIN ?? 'chartbeat.io';
+const domain = args.domain ?? process.env.DOMAIN ?? '';
 const out = path.resolve(args.out ?? 'dist-web');
 if (!/^\d{12}$/.test(account ?? '') || !/^[a-z]{2}(-[a-z]+)+-\d$/.test(region ?? '') || !/^[a-z0-9.-]+\.[a-z]{2,}$/.test(domain)) {
-  console.error('Usage: npm run build:web -- --account <12-digit account id> --region <aws region> [--domain chartbeat.io]');
+  console.error('Usage: npm run build:web -- --account <12-digit account id> --region <aws region> --domain <your domain>');
   process.exit(2);
 }
 const api = `https://api.${domain}/v1`;

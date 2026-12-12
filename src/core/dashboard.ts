@@ -1,8 +1,8 @@
 // Dashboard items: kept current by pushing new versions under the same name.
 import type { Deps, Item, Principal } from '../lib/types.ts';
-import { badRequest, notFound } from '../lib/errors.ts';
+import { badRequest, conflict, notFound } from '../lib/errors.ts';
 import { checkBool, checkInt, checkName, checkTheme, checkTitle, parseSeconds } from '../lib/common.ts';
-import { kindFromType, storeContent, supersede, type Theme } from './content.ts';
+import { kindFromType, storeContent, storeRendered, supersede, type Theme } from './content.ts';
 import { notify, parseRooms } from './screens.ts';
 import { dashKey, targets, type Rooms } from './rows.ts';
 
@@ -14,6 +14,17 @@ export interface ItemInput {
 // Screens that showed the old version or should show the new one. No old rooms means a new item: only its own rooms.
 const union = (a: Rooms | undefined, b: Rooms): Rooms =>
   a === undefined ? b : a === 'all' || b === 'all' ? 'all' : [...new Set([...a, ...b])];
+
+/**
+ * Writes the new row only if nobody changed the item since it was read, so two updates at the same moment
+ * can't both claim the same version. The loser's images are marked for deletion and it gets a 409.
+ */
+async function saveVersion(d: Deps, row: Item, old: Item | undefined, fresh?: Item) {
+  const ok = old ? await d.table.put(row, { ifEquals: { version: old.version } }) : await d.table.put(row, { ifNotExists: true });
+  if (ok) return;
+  await supersede(d, fresh);
+  throw conflict('changed', `Dashboard item ${row.name} was changed at the same moment by another request; try again`);
+}
 
 async function settings(d: Deps, input: ItemInput, old: Item | undefined) {
   return {
@@ -39,7 +50,7 @@ export async function putItem(d: Deps, who: Principal, name: string, input: Item
   const version = (old?.version ?? 0) + 1;
   const stored = await storeContent(d, content, `dash/${name}/${version}`, s.rooms, s.theme);
   const row = { ...dashKey(name), name, ...s, version, images: stored.images, sourceKey: stored.sourceKey, kind: stored.kind, updatedAt: d.now(), updatedBy: who.name };
-  await d.table.put(row);
+  await saveVersion(d, row, old, row);
   await supersede(d, old);
   const screens = await notify(d, union(old?.rooms, s.rooms), () => ({ type: 'dashboard', name, version }));
   d.log('dashboard put', { name, version, by: who.name });
@@ -57,10 +68,11 @@ export async function patchItem(d: Deps, who: Principal, name: string, input: It
   if (rerender) {
     const source = await d.store.get(old.sourceKey);
     const version = old.version + 1;
-    const stored = await storeContent(d, { kind: old.kind, body: source }, `dash/${name}/${version}`, s.rooms, s.theme);
+    // The saved source already has its pictures inside it, so this works after the original pushes expire.
+    const stored = await storeRendered(d, old.kind, source.toString('utf8'), `dash/${name}/${version}`, s.rooms, s.theme);
     row = { ...row, version, images: stored.images, sourceKey: stored.sourceKey };
   }
-  await d.table.put(row);
+  await saveVersion(d, row, old, rerender ? row : undefined);
   if (rerender) await supersede(d, old);
   const screens = await notify(d, union(old.rooms, s.rooms), () => ({ type: 'dashboard', name, version: row.version }));
   return { ...describe(d, row), screens };

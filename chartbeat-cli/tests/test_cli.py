@@ -18,7 +18,7 @@ from pathlib import Path
 HERE = Path(__file__).resolve().parent
 CLI = HERE.parent / "chartbeat.py"
 REPO = HERE.parent.parent
-TOM = "tom-test-key-0123456789abcdef"
+OWNER = "owner-test-key-0123456789abcdef"
 
 
 def free_port():
@@ -58,7 +58,7 @@ class MockApi:
         return self.post("/pair/poll", {"userCode": start["userCode"], "deviceCode": start["deviceCode"]})
 
 
-def run(args, url, key=TOM, stdin=None, env=None):
+def run(args, url, key=OWNER, stdin=None, env=None):
     e = {k: v for k, v in os.environ.items() if not k.startswith("CHARTBEAT_")}
     e.update({"CHARTBEAT_URL": url, "CHARTBEAT_RETRY_SCALE": "0.01", "CHARTBEAT_CONFIG": "/nonexistent/config.ini"})
     if key:
@@ -106,7 +106,7 @@ class CliAgainstMock(unittest.TestCase):
         pushed = json.loads(out)
         self.assertEqual(pushed["priority"], "info")
         time.sleep(2.1)
-        code, out, err = run(["alert", self.file("note.md", "# Disk 91%"), "--json"], self.url, key="claude-test-key-0123456789abcdef")
+        code, out, err = run(["alert", self.file("note.md", "# Disk 91%"), "--json"], self.url, key="agent-test-key-0123456789abcdef")
         self.assertEqual(code, 0, err)
         self.assertEqual(json.loads(out)["priority"], "warning")
         time.sleep(2.1)
@@ -182,10 +182,15 @@ class ConfigFile(unittest.TestCase):
             self.assertEqual(code, 3)
             self.assertIn("chmod 600", err)
 
+    def test_no_api_address_means_no_request(self):
+        code, _, err = run(["screens"], "", env={"CHARTBEAT_URL": ""})
+        self.assertEqual(code, 3)
+        self.assertIn("No API address", err)
+
     def test_config_file_is_read(self):
         with MockApi() as mock, tempfile.TemporaryDirectory() as tmp:
             cfg = Path(tmp) / "config.ini"
-            cfg.write_text("[chartbeat]\nkey = %s\nurl = %s\n" % (TOM, mock.url))
+            cfg.write_text("[chartbeat]\nkey = %s\nurl = %s\n" % (OWNER, mock.url))
             os.chmod(cfg, 0o600)
             code, out, err = run(["rooms", "--json"], "", key=None, env={"CHARTBEAT_CONFIG": str(cfg), "CHARTBEAT_URL": ""})
             self.assertEqual(code, 0, err)

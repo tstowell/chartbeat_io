@@ -72,14 +72,6 @@ route('POST', /^\/screens\/command$/, 'sender', (d, r) => screenCommand(d, json(
 route('PATCH', new RegExp(`^/screens/${NAME}$`), 'sender', (d, r, m) => patchScreen(d, m[1], json(r)));
 route('DELETE', new RegExp(`^/screens/${NAME}$`), 'sender', (d, _r, m, who) => unpairScreen(d, m[1], who.name));
 
-route('DELETE', /^\/mcp\/tokens$/, 'sender', async (d) => {
-  let n = 0;
-  for (const prefix of ['OAUTHTOKEN#', 'OAUTHCODE#']) {
-    for (const row of await d.table.scan({ pkPrefix: prefix })) { await d.table.delete(row.pk, row.sk); n++; }
-  }
-  return { signedOut: n };
-});
-
 route('POST', /^\/render$/, 'sender', async (d, r) => {
   const size = q(r, 'size');
   let width = checkInt('width', q(r, 'width'), 320, 7680, 1920)!;
@@ -99,9 +91,9 @@ route('POST', /^\/render$/, 'sender', async (d, r) => {
 });
 
 // ----- screen routes -----
-route('POST', /^\/screen\/ws-ticket$/, 'screen', (d, r, _m, who) => issueTicket(d, who.name, json(r)));
-route('GET', /^\/screen\/state$/, 'screen', (d, _r, _m, who) => screenState(d, who.name));
-route('POST', /^\/screen\/rotate$/, 'screen', (d, _r, _m, who) => rotateToken(d, who.name));
+route('POST', /^\/screen\/ws-ticket$/, 'screen', (d, r, _m, who) => issueTicket(d, who, json(r)));
+route('GET', /^\/screen\/state$/, 'screen', (d, _r, _m, who) => screenState(d, who));
+route('POST', /^\/screen\/rotate$/, 'screen', (d, _r, _m, who) => rotateToken(d, who));
 
 // ----- no credential -----
 route('POST', /^\/pair\/start$/, 'open', (d, r) => startPairing(d, json(r), r.sourceIp));
