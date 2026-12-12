@@ -715,3 +715,9 @@ Each picks the simplest option.
 Tested here: typecheck; 59 server tests (pairing, pushes and priorities, dashboard, rooms, WebSocket tickets and caps, MCP protocol and tools, authorizer routing, handler wiring, the real renderer at 1080p and 4K in both themes, and races between parallel calls); 13 tests of the command against the mock server; the bundles load and answer (MCP 405 and 401, render returns a PNG); an arm64 build copies the arm64 sharp and resvg binaries; `cfn-lint` passes on the template.
 
 Only checkable after deploy: that the exec role's policies really allow every resource in the template, certificate validation and DNS, CloudFront and the web page in a real browser and on the TV and Pi, SNS emails, alarms, the budget and spend stop, throttling, and the MCP connector in claude.ai.
+
+## License
+
+chartbeat is a personal, not-for-profit project, shared in case others find it useful. The code is released under the [Zero-Clause BSD license](LICENSE) (0BSD): use, copy and change it for any purpose, with no credit required.
+
+The license covers the code only. It grants no rights to use the author's name or the project's name to endorse or promote anything built from it.

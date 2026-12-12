@@ -3,6 +3,7 @@
   "version": "0.1.0",
   "private": true,
   "description": "Push images and Markdown to your own screens, on your own AWS account",
+  "license": "0BSD",
   "type": "module",
   "engines": {
     "node": ">=22.18"
