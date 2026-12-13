@@ -8,6 +8,8 @@ It's built for one owner and their own agent, and it's built to be safe to drop 
 
 Senders push to an API in your AWS account, Lambda functions store and render the content, and each screen's browser page gets it over a WebSocket. Pushes can be one-off alerts that take over a screen for a while, or dashboard items that rotate. [docs/overview.md](docs/overview.md) covers the parts, the `chartbeat` command, the agent tools, rooms, pairing, day-to-day running and the known limits. [docs/architecture.md](docs/architecture.md) has the diagrams.
 
+[examples/](examples/) has small scripts that feed a screen from everyday commands, starting with a ZFS pool status tile.
+
 ## Security
 
 Everything chartbeat creates is fenced in: app roles carry a permissions boundary, deploys run through a role that can only touch chartbeat's own resources, keys are stored only as hashes, screens can read but never push, and a budget stops the app if spend runs away. [docs/security.md](docs/security.md) lists each protection and what it guards against.

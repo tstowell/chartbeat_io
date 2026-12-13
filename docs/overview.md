@@ -21,6 +21,7 @@ See [architecture.md](architecture.md) for the diagrams.
 | `scripts/build.mjs` | `npm run build`: bundles each function with esbuild into `dist/<function>/`. |
 | `scripts/build-web.mjs` | `npm run build:web`: writes the screen page into `dist-web/` with your API and WebSocket addresses filled in. |
 | `scripts/mock-server.ts` | `npm run mock`: the whole API in memory on localhost, for trying the page and the command without AWS. |
+| `examples/` | Small scripts that turn everyday command output into Markdown for `chartbeat item set`, such as `zfs-tile`. |
 | `test/`, `chartbeat-cli/tests/` | Tests. |
 
 ## Working on it locally
