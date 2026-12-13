@@ -1,6 +1,6 @@
 # zfs-tile
 
-Turns `zfs list` and `zpool status` into a Markdown dashboard item: pool state and fullness, the last scrub, each disk with its read, write and checksum errors, and the ten largest datasets. A pool or disk that isn't ONLINE, or any error count above zero, swaps the green check for a warning.
+Turns `zfs list` and `zpool status` into a Markdown dashboard item: pool state and fullness, the last scrub, each disk with its read, write and checksum errors, and the ten largest datasets. A pool or disk that isn't ONLINE, or any error count above zero, adds WARNING to the heading.
 
 Needs Python 3.6 or later, standard library only, on a machine with ZFS.
 
@@ -25,7 +25,7 @@ Every 15 minutes from root's crontab:
 ## Sample output
 
 ```markdown
-## ✅ tank: ONLINE
+## tank: ONLINE
 **120G used, 330G free (27% full)**
 
 Last scrub Dec 13, 12:45 AM: 0 errors, repaired 0B
@@ -50,3 +50,4 @@ Last scrub Dec 13, 12:45 AM: 0 errors, repaired 0B
 - It parses the normal human-readable output, so sizes are the rounded ones `zfs list` prints. Percent full is worked out from the top-level dataset's USED and AVAIL.
 - Several pools each get their own section. Datasets are listed together, largest first.
 - The time in the footer is the machine's local time.
+- The renderer has no emoji font yet, so the script marks problems with the word WARNING and bold text rather than emoji.

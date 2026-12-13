@@ -81,8 +81,8 @@ def main():
         state = pool.get("state", "?")
         errs = sum(int(d["read"]) + int(d["write"]) + int(d["cksum"]) for d in pool["devices"])
         bad = state != "ONLINE" or errs > 0 or any(d["state"] != "ONLINE" for d in pool["devices"])
-        mark = "⚠️" if bad else "✅"
-        out.append("## %s %s: %s" % (mark, pool["name"], state))
+        mark = "WARNING" if bad else "OK"
+        out.append(("## %s: %s %s" % (pool["name"], state, "" if mark == "OK" else "(WARNING)")).rstrip())
 
         top = next((d for d in datasets if d["name"] == pool["name"]), None)
         if top:
@@ -111,7 +111,7 @@ def main():
             for d in leaves:
                 vdev = d["name"].startswith(("mirror", "raidz", "draid", "spare", "logs", "cache"))
                 name = "**%s**" % d["name"] if vdev else d["name"]
-                state = d["state"] if d["state"] == "ONLINE" else "**%s** ⚠️" % d["state"]
+                state = d["state"] if d["state"] == "ONLINE" else "**%s**" % d["state"]
                 out.append("| %s | %s | %s/%s/%s |" % (name, state, d["read"], d["write"], d["cksum"]))
         if "legacy on-disk format" in pool.get("status", ""):
             out.append("")
