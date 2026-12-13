@@ -106,7 +106,7 @@ for f in chartbeat-boundary.json chartbeat-cfn-exec-app.json chartbeat-cfn-exec-
 
 Use your own email, domain and hosted zone ID in place of the examples. The get-caller-identity line shows who you're signed in as; that's your admin identity, not LAUNCHER. LAUNCHER is the identity the deployer role will trust, the `chartbeat-launcher` user that step 6 creates. If you use IAM Identity Center instead, set LAUNCHER to the role ARN of a permission set that can only assume the deployer (`aws iam get-role --role-name ROLE --query Role.Arn` prints it).
 
-The JSON files are already saved for you in `policies/`. On a Mac, use `sed -i ''`. Check: grep prints only topic-policy.json (filled in at step 10), and no ERROR or SECURITY_WARNING lines appear. SUGGESTION lines are fine.
+The JSON files are already saved for you in `policies/`. On a Mac, use `sed -i ''`. Check: grep prints only topic-policy.json (filled in at step 10) and chartbeat-github-trust.json (used only by the optional [deploy on merge](github-deploy.md)), and no ERROR or SECURITY_WARNING lines appear. SUGGESTION lines are fine.
 
 ### Step 2: Create the artifacts bucket, which also starts the tag
 

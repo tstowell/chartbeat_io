@@ -1,0 +1,103 @@
+# Deploys chartbeat when a change reaches main. Draft: see docs/github-deploy.md
+# for the AWS and GitHub setup this needs. Nothing runs until that setup exists.
+#
+# The build job has no AWS credentials. The deploy job waits in the
+# chartbeat-deploy environment (required reviewers, main only), signs in to AWS
+# with GitHub's OIDC token as chartbeat-github, whose only permission is to
+# assume chartbeat-deployer, and then deploys exactly as step 12 of
+# docs/install.md does.
+
+name: deploy
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions: {}
+
+concurrency:
+  group: chartbeat-deploy
+  cancel-in-progress: false
+
+jobs:
+  build:
+    runs-on: ubuntu-24.04-arm
+    permissions:
+      contents: read
+    env:
+      ACCT: ${{ vars.AWS_ACCOUNT_ID }}
+      DOMAIN: ${{ vars.CHARTBEAT_DOMAIN }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Typecheck, test and build in a throwaway container
+        run: |
+          docker run --rm -e ACCT -e DOMAIN -v "$PWD":/src -w /src node:22 sh -c '
+            npm ci --ignore-scripts &&
+            npm run typecheck &&
+            npm test &&
+            CHARTBEAT_REQUIRE_ARM64=1 npm run build &&
+            npm run build:web -- --account "$ACCT" --region us-east-1 --domain "$DOMAIN"'
+      - name: Pack the build, keeping file modes
+        run: tar -czf build.tgz dist dist-web
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: build
+          path: build.tgz
+          retention-days: 1
+
+  deploy:
+    needs: build
+    runs-on: ubuntu-24.04
+    environment: chartbeat-deploy
+    permissions:
+      contents: read
+      id-token: write
+    env:
+      ACCT: ${{ vars.AWS_ACCOUNT_ID }}
+      DOMAIN: ${{ vars.CHARTBEAT_DOMAIN }}
+      ZONE: ${{ vars.CHARTBEAT_HOSTED_ZONE_ID }}
+      TOPIC: ${{ vars.CHARTBEAT_ALERTS_TOPIC_ARN }}
+      WEBACL: ${{ vars.CHARTBEAT_SCREEN_WEB_ACL_ARN }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: build
+      - name: Unpack the build
+        run: tar -xzf build.tgz
+      - name: Sign in to AWS as chartbeat-github (OIDC, no stored keys)
+        uses: aws-actions/configure-aws-credentials@dc15517bef6b1d2dbba9c6871a971c61ecfbc08e # v6.3.2
+        with:
+          role-to-assume: arn:aws:iam::${{ vars.AWS_ACCOUNT_ID }}:role/chartbeat-admin/chartbeat-github
+          aws-region: us-east-1
+      - name: Assume chartbeat-deployer
+        uses: aws-actions/configure-aws-credentials@dc15517bef6b1d2dbba9c6871a971c61ecfbc08e # v6.3.2
+        with:
+          role-to-assume: arn:aws:iam::${{ vars.AWS_ACCOUNT_ID }}:role/chartbeat-admin/chartbeat-deployer
+          aws-region: us-east-1
+          role-chaining: true
+          role-skip-session-tagging: true
+          role-duration-seconds: 3600
+      - uses: aws-actions/setup-sam@341eee193f458fa5aae5d52c94b0c5cf3a1c5a52 # v3
+        with:
+          use-installer: true
+      - name: Deploy the stack
+        run: |
+          params="AlertsTopicArn=$TOPIC DomainName=$DOMAIN"
+          if [ -n "$ZONE" ]; then params="$params HostedZoneId=$ZONE"; fi
+          if [ -n "$WEBACL" ]; then params="$params ScreenWebAclArn=$WEBACL"; fi
+          sam deploy --template-file template.yaml --stack-name chartbeat-app --region us-east-1 \
+            --s3-bucket "chartbeat-artifacts-$ACCT" \
+            --role-arn "arn:aws:iam::$ACCT:role/chartbeat-admin/chartbeat-cfn-exec" \
+            --capabilities CAPABILITY_NAMED_IAM --parameter-overrides $params --tags project=chartbeat \
+            --no-confirm-changeset --no-fail-on-empty-changeset
+      - name: Publish the screen page
+        run: |
+          DIST=$(aws cloudformation describe-stacks --stack-name chartbeat-app --query "Stacks[0].Outputs[?OutputKey=='ScreenDistributionId'].OutputValue" --output text)
+          aws s3 sync dist-web/ "s3://chartbeat-web-$ACCT/" --delete
+          aws cloudfront create-invalidation --distribution-id "$DIST" --paths '/*'
