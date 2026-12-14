@@ -178,6 +178,17 @@ class TileTests(unittest.TestCase):
         self.assertIn(ft.RED, page)
         self.assertIn("may need attention", page)
 
+    def test_old_warning_clears_after_clean_run(self):
+        make_db(self.db, last_sync_hours=2, errors=["gen.api: Requested date range exceeds recommended range"])
+        db = sqlite3.connect(self.db)
+        with db:
+            db.execute("INSERT INTO sync_runs(started_at, finished_at, ok, requests, errors_json) "
+                       "VALUES (?,?,1,1,'[]')", (NOW - 3600 - 5, NOW - 3600))
+        db.close()
+        page = ft.build(self.cfg(), TODAY, NOW)
+        self.assertNotIn("recommended range", page)
+        self.assertIn("Synced 1 h ago", page)
+
     def test_missing_account_and_baseline(self):
         make_db(self.db)
         page = ft.build(self.cfg("\n[balance Nope]\naccount = no such bank\nbaseline = 5\n"
