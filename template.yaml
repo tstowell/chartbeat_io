@@ -360,7 +360,7 @@ Resources:
       Role: !GetAtt McpRole.Arn
       MemorySize: 1024
       Timeout: 15
-      ReservedConcurrentExecutions: 2
+      ReservedConcurrentExecutions: 5
       Environment:
         Variables: *AppEnv
 
@@ -409,7 +409,7 @@ Resources:
       Role: !GetAtt RenderRole.Arn
       MemorySize: 1024
       Timeout: 10
-      ReservedConcurrentExecutions: 2
+      ReservedConcurrentExecutions: 5
 
   # ---------------------------------------------------------------- HTTP API (api.<domain>)
   HttpApi:
