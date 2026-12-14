@@ -40,13 +40,14 @@ Limits: it reads status pages and measurements, not news, so a carrier outage on
 ```ini
 [outages]
 timeout = 15
+ioda_timeout = 45     # IODA is slow: it gets a longer timeout plus one retry
 timezone = America/New_York   # times on the tile; default is the host's own
 radar_token = PASTE_TOKEN
 outages_list = yes
 aws_stale_days = 14
 statusgator_meta = meta
 statusgator_okta = okta
-statusgator_zscaler = zscaler
+statusgator_zscaler = zscaler-cloud
 statusgator_fastly = fastly
 ```
 
