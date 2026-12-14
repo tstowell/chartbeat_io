@@ -1,5 +1,9 @@
 # chartbeat
 
+![Conceptual view of chartbeat: on the left, data sources such as weather, news, charts, mail, a firewall and a server feed lines into a glowing cloud. Dashed amber lines come in through an AI agent's hand and solid teal lines come from a home server's ports. Inside the cloud the content becomes rendered tiles stored in a database, and lines fan out from the cloud to a wall TV, a desktop monitor and a phone, each showing dashboard tiles.](docs/images/chartbeat-overview.webp)
+
+<sub>Conceptual view, not the exact architecture. See [docs/architecture.md](docs/architecture.md) for that.</sub>
+
 Push pictures, Markdown and HTML to the screens around you (a TV, a Raspberry Pi on a spare monitor, a browser window) from a command, from an AI agent over MCP, or from anything that can make an HTTPS call. It runs serverless in your own AWS account, under your own domain, for a few dollars a month or less.
 
 It's built for one owner and their own agent, and it's built to be safe to drop into an AWS account you already use: everything it creates is fenced in, and a runaway bill stops itself. If you'd like to run your own, the [install guide](docs/install.md) takes you from an empty account to a working screen.
