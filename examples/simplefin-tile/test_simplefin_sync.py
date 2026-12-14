@@ -227,18 +227,18 @@ class SyncTests(unittest.TestCase):
         self.assertEqual(row["pending"], 0)
         self.assertIsNone(row["gone_at"])
 
-    def test_backfill_uses_90_day_windows(self):
+    def test_backfill_windows_stay_under_45_days(self):
         code, out, _ = self.run_cli("sync", "--backfill", "365")
         self.assertEqual(code, 0)
         gets = [p for m, p in FakeBridge.requests if m == "GET"]
-        self.assertEqual(len(gets), 5)
+        self.assertEqual(len(gets), 9)
         spans = []
         for p in gets:
             q = parse_qs(urlsplit(p).query)
             start = int(q["start-date"][0])
             end = int(q["end-date"][0]) if "end-date" in q else None
-            if end:
-                self.assertLessEqual(end - start, 90 * 86400)
+            # Bridge warns past 45 days; the open-ended window is measured to now.
+            self.assertLessEqual((end or time.time()) - start, 45 * 86400)
             spans.append((start, end))
         self.assertIsNone(spans[-1][1])  # newest window is open-ended
         self.assertEqual([s for s, _ in spans], sorted(s for s, _ in spans))
@@ -384,6 +384,11 @@ class SyncTests(unittest.TestCase):
         self.assertEqual(sfs._value("0.00", sfs.Decimal("0")), sfs.Decimal("0.00"))
         self.assertIsNone(sfs._value("0.00", sfs.Decimal("5")))
         self.assertEqual(sfs._value("12.5", sfs.Decimal("5")), sfs.Decimal("12.5"))
+
+    def test_lookback_capped_under_45_days(self):
+        w = sfs.plan_windows(1_000_000_000, 120, None)
+        self.assertEqual(w, [(1_000_000_000 - sfs.MAX_WINDOW_DAYS * 86400, None)])
+        self.assertLess(sfs.MAX_WINDOW_DAYS, 45)
 
     def test_plan_windows_default(self):
         w = sfs.plan_windows(1_000_000, 10, None)

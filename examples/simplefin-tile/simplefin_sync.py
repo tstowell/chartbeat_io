@@ -49,7 +49,11 @@ VERSION = "1.0"
 SCHEMA_VERSION = 1
 DEFAULT_CONFIG = "~/.config/simplefin-sync/config.ini"
 USER_AGENT = f"simplefin-sync/{VERSION}"
-MAX_WINDOW_DAYS = 90  # SimpleFIN Bridge caps each request's date range at 90 days
+# SimpleFIN's developer guide says 90 days per request, but Bridge now adds a
+# warning to every response whose range is over 45 days ("Requested date range
+# exceeds recommended range of 45 days. In the future, this may be capped.").
+# 44 keeps a day of margin for how Bridge counts the open-ended newest window.
+MAX_WINDOW_DAYS = 44
 DAY = 86400
 
 # Only the tests turn this on, to talk to a local fake server over plain HTTP.
@@ -768,7 +772,8 @@ def cmd_claim(cfg, args) -> int:
 
 
 def plan_windows(now: int, lookback_days: int, backfill_days: int | None) -> list[tuple[int, int | None]]:
-    """Date windows to request, oldest first, each at most 90 days."""
+    """Date windows to request, oldest first, each at most MAX_WINDOW_DAYS long."""
+    lookback_days = max(1, min(lookback_days, MAX_WINDOW_DAYS))
     if not backfill_days:
         return [(now - lookback_days * DAY, None)]
     windows = []
@@ -986,7 +991,7 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--force", action="store_true", help="replace an existing access URL file")
     p = sub.add_parser("sync", help="fetch from SimpleFIN and update the database")
     p.add_argument("--backfill", type=int, metavar="DAYS",
-                   help="also fetch this many days of history, in 90-day requests (one per 90 days)")
+                   help="also fetch this many days of history, in 44-day requests (one per 44 days)")
     p.add_argument("--force", action="store_true", help="go past max_requests_per_day")
     p.add_argument("-v", "--verbose", action="store_true", help="say which accounts sent no holdings list")
     p = sub.add_parser("accounts", help="list accounts")

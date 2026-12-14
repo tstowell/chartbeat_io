@@ -35,7 +35,7 @@ python3 simplefin_sync.py sync --backfill 365
 python3 simplefin_sync.py accounts
 ```
 
-SimpleFIN allows about 24 requests a day per access URL and 90 days per request, so a 365-day backfill costs 5 requests. The script keeps its own count and refuses to go over `max_requests_per_day` (12 by default). Banks keep different amounts of history; whatever they send is stored.
+SimpleFIN allows about 24 requests a day per access URL. Its guide says 90 days per request, but Bridge now adds a warning to any response covering more than 45 days, so the script asks for 44 days at a time and a 365-day backfill costs 9 requests. The script keeps its own count and refuses to go over `max_requests_per_day` (12 by default). Banks keep different amounts of history; whatever they send is stored.
 
 ## 3. Run both on a schedule
 
@@ -96,7 +96,7 @@ Holdings come through Bridge's `holdings` list, and some brokerages fill it only
 | Command | Requests | What it does |
 |---|---|---|
 | `simplefin_sync.py claim [--force]` | 1 claim | setup token to access URL |
-| `simplefin_sync.py sync [--backfill DAYS] [--force] [-v]` | 1, or 1 per 90 days | fetch and store |
+| `simplefin_sync.py sync [--backfill DAYS] [--force] [-v]` | 1, or 1 per 44 days | fetch and store |
 | `simplefin_sync.py accounts [--live]` | 0, or 1 | list accounts |
 | `simplefin_sync.py status [-n N]` | 0 | recent runs, errors, requests used |
 | `simplefin_sync.py show-raw [ACCOUNT]` | 0 | newest stored response for an account |
