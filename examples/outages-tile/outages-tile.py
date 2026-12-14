@@ -15,14 +15,15 @@ Usage:
 Config file (optional, default ~/.config/outages-tile.conf):
   [outages]
   timeout = 15                  # seconds per request
-  timezone = America/New_York    # times on the tile; default is the host's own
+  ioda_timeout = 45             # IODA's API is slow; it gets longer, plus one retry
+  timezone = America/New_York   # times on the tile; default is the host's own
   radar_token =                 # free Cloudflare API token with "Radar: Read"
                                 # (adds the Cloudflare Radar outage list)
   outages_list = yes            # read subjects from the outages mailing list
   aws_stale_days = 14           # ignore AWS events with no update for this long
   statusgator_meta = meta       # StatusGator page names for providers with no feed
   statusgator_okta = okta
-  statusgator_zscaler = zscaler
+  statusgator_zscaler = zscaler-cloud
   statusgator_fastly = fastly
 
 Read only: GET requests to public pages. Standard library only (Python 3.9+).
@@ -46,6 +47,7 @@ TZ = None  # set from the config's "timezone"; None means the host's local time
 GREEN, AMBER, RED, GREY = "green", "amber", "red", "grey"
 DOT = {GREEN: "#5c5", AMBER: "#fb3", RED: "#f66", GREY: "#666"}
 RANK = {GREY: 0, GREEN: 1, AMBER: 2, RED: 3}
+SG_DEFAULT = {"meta": "meta", "okta": "okta", "zscaler": "zscaler-cloud", "fastly": "fastly"}
 UA = "Mozilla/5.0 (X11; Linux x86_64) outages-tile/1.0 (+chartbeat)"
 
 IODA = "https://api.ioda.inetintel.cc.gatech.edu/v2"
@@ -62,7 +64,7 @@ class FetchError(Exception):
     pass
 
 
-def fetch(name, url, headers=None):
+def fetch(name, url, headers=None, timeout=None):
     """Return the body as bytes. `name` picks the file in --fixtures mode."""
     if FIXTURES:
         path = os.path.join(FIXTURES, name)
@@ -74,7 +76,7 @@ def fetch(name, url, headers=None):
     h.update(headers or {})
     req = urllib.request.Request(url, headers=h)
     try:
-        with urllib.request.urlopen(req, timeout=CFG["timeout"]) as r:
+        with urllib.request.urlopen(req, timeout=timeout or CFG["timeout"]) as r:
             return r.read(5_000_000)
     except urllib.error.HTTPError as e:
         raise FetchError("HTTP %d" % e.code)
@@ -88,9 +90,9 @@ def text_of(raw):
     return raw.decode("utf-8-sig", "replace")
 
 
-def fetch_json(name, url, headers=None):
+def fetch_json(name, url, headers=None, timeout=None):
     try:
-        return json.loads(text_of(fetch(name, url, headers)))
+        return json.loads(text_of(fetch(name, url, headers, timeout)))
     except ValueError:
         raise FetchError("not JSON")
 
@@ -303,7 +305,11 @@ def statusgator(label, slug):
     """Providers with no machine-readable feed: StatusGator's public page."""
     url = "https://statusgator.com/services/" + slug
     page = text_of(fetch("statusgator-%s.html" % slug, url))
-    heads = [re.sub(r"<[^>]+>|\s+", " ", h).strip() for h in re.findall(r"<h3[^>]*>(.*?)</h3>", page, re.S)]
+    heads = [re.sub(r"<[^>]+>|\s+", " ", h).strip() for h in re.findall(r"<h[1-4][^>]*>(.*?)</h[1-4]>", page, re.S)]
+    # Some pages (Meta's) put the verdict outside a heading: fall back to sentences in the page text.
+    plain = re.sub(r"\s+", " ", re.sub(r"<script.*?</script>|<style.*?</style>|<[^>]+>", " ", page, flags=re.S))
+    heads += re.findall(r"[A-Z][\w .&'-]{1,60}? (?:is up|is down|is having [\w ]{1,30}|has (?:minor |major )?(?:issues|problems|warnings?))\b", plain)
+    heads = [h for h in heads if not h.rstrip().endswith("?")]  # skip the "Is X down?" question
     verdict = next((h for h in heads if re.search(r"\b(is|are|has|may be)\b", h, re.I)
                     and re.search(r"\b(up|down|issues?|warn\w*|degraded|outage|maintenance|problems?)\b", h, re.I)), None)
     if not verdict:
@@ -341,9 +347,20 @@ PROVIDERS = [
 
 # ---------------------------------------------------------------- carriers
 
+def ioda_json(name, url):
+    """IODA's API is slow and sometimes drops the connection: longer timeout, one retry."""
+    try:
+        return fetch_json(name, url, timeout=CFG["ioda_timeout"])
+    except FetchError:
+        if FIXTURES:
+            raise
+        time.sleep(3)
+        return fetch_json(name, url, timeout=CFG["ioda_timeout"])
+
+
 def ioda_alerts(asn):
     url = "%s/outages/alerts?entityType=asn&entityCode=%d&from=%d&until=%d" % (IODA, asn, NOW - 21600, NOW)
-    d = fetch_json("ioda-as%d.json" % asn, url)
+    d = ioda_json("ioda-as%d.json" % asn, url)
     rows = d.get("data") if isinstance(d, dict) else d
     if rows is None:
         raise FetchError("unexpected IODA format")
@@ -398,7 +415,7 @@ def radar_rows():
 
 def ioda_country_rows():
     url = "%s/outages/events?from=%d&until=%d&entityType=country&format=codf" % (IODA, NOW - 86400, NOW)
-    d = fetch_json("ioda-events.json", url)
+    d = ioda_json("ioda-events.json", url)
     rows = []
     for e in (d.get("data") if isinstance(d, dict) else d) or []:
         ent = e.get("entity") or {}
@@ -420,10 +437,32 @@ def ioda_country_rows():
 def outages_list_rows():
     if not CFG["outages_list"]:
         return []
-    month = datetime.now(timezone.utc).strftime("%Y-%B")
-    base = "https://puck.nether.net/pipermail/outages/%s/" % month
-    page = text_of(fetch("outages-list.html", base + "date.html"))
-    msgs = re.findall(r'<LI><A HREF="(\d+\.html)">(.*?)</A>', page, re.I | re.S)
+    root = "https://puck.nether.net/pipermail/outages/"
+    months = []
+    if not FIXTURES:
+        # Read the month folders from the archive index rather than guessing
+        # the name: a month with no posts yet has no folder (HTTP 404).
+        try:
+            index = text_of(fetch("outages-index.html", root))
+            for mo in re.findall(r'href="(\d{4}-[A-Za-z]+)/date\.html"', index, re.I):
+                if mo not in months:
+                    months.append(mo)
+        except FetchError:
+            pass
+    if not months:
+        months = [datetime.now(timezone.utc).strftime("%Y-%B")]
+    msgs = []
+    for month in months[:2]:  # newest first on the index; previous month covers the 24h edge
+        base = root + month + "/"
+        try:
+            page = text_of(fetch("outages-list.html", base + "date.html"))
+        except FetchError:
+            continue
+        found = re.findall(r'<LI><A HREF="(\d+\.html)">(.*?)</A>', page, re.I | re.S)
+        msgs = [(base + h, t) for h, t in found[-10:]] + msgs
+        if FIXTURES or len(msgs) >= 10:
+            break
+    msgs = msgs[-10:]
     cache_file = os.path.expanduser("~/.cache/outages-tile/list-dates.json")
     try:
         with open(cache_file) as f:
@@ -431,23 +470,23 @@ def outages_list_rows():
     except (OSError, ValueError):
         cache = {}
     rows, seen = [], set()
-    for href, subj in reversed(msgs[-10:]):  # newest last on the page
+    for url, subj in reversed(msgs):  # newest last on the page
         subj = html.unescape(re.sub(r"<[^>]+>", "", subj))
         subj = re.sub(r"^\s*(\[outages\]\s*)?((re|fwd?):\s*)*", "", subj, flags=re.I).strip()
         key = subj.lower()[:40]
         if key in seen:
             continue
         seen.add(key)
-        when = cache.get(base + href)
+        when = cache.get(url)
         if when is None and not FIXTURES:
             try:
-                msg = text_of(fetch("outages-msg.html", base + href))
+                msg = text_of(fetch("outages-msg.html", url))
                 m = re.search(r"<I>\s*(\w{3} \w{3}\s+\d+ \d\d:\d\d:\d\d) (\w+) (\d{4})\s*</I>", msg)
                 if m:
                     when = datetime.strptime("%s %s" % (m.group(1), m.group(3)), "%a %b %d %H:%M:%S %Y")
                     off = {"UTC": 0, "GMT": 0, "EST": -5, "EDT": -4, "CST": -6, "CDT": -5, "MST": -7, "MDT": -6, "PST": -8, "PDT": -7}.get(m.group(2), 0)
                     when = when.replace(tzinfo=timezone.utc).timestamp() - off * 3600
-                    cache[base + href] = when
+                    cache[url] = when
             except FetchError:
                 pass
         if when and when < NOW - 86400:
@@ -534,7 +573,8 @@ def load_config(path):
         "radar_token": (c.get("radar_token", "") if c else "").strip() or os.environ.get("RADAR_TOKEN", ""),
         "outages_list": str(get("outages_list", "yes")).lower() in ("1", "yes", "true", "on"),
         "aws_stale_days": float(get("aws_stale_days", "14")),
-        "sg": {k: get("statusgator_" + k, k) for k in ("meta", "okta", "zscaler", "fastly")},
+        "sg": {k: get("statusgator_" + k, SG_DEFAULT[k]) for k in SG_DEFAULT},
+        "ioda_timeout": float(get("ioda_timeout", "45")),
     }
 
 
