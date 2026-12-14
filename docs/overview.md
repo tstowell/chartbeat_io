@@ -221,7 +221,9 @@ If spend is still over 150% when you reverse it, raise the budget first, or the 
 ### Limits worth knowing
 
 - HTTP API 5 requests a second (burst 10), MCP 2 (burst 5), WebSocket 5 messages a second (burst 10). At the HTTP throttle nonstop, API Gateway alone would be about $13 a month; lower the throttle in the template if that's too much.
-- Reserved concurrency: API 5, WebSocket 5, authorizer 5, MCP 2, render 2. This needs at least 100 unreserved Lambda concurrency left in the account.
+- Reserved concurrency: 5 for each function (API, WebSocket, authorizer, MCP, render). This needs at least 100 unreserved Lambda concurrency left in the account. Render runs once per screen for every tile update, so a burst of updates across a few screens needs several renders at once; with MCP and render at 2, three screens and about 18 tiles tripped the throttle alarm.
+- To change a cap without a deploy, sign in with your admin account and run `aws lambda put-function-concurrency --function-name chartbeat-render --reserved-concurrent-executions 5` (or `chartbeat-mcp`, and any number). `aws lambda get-function-concurrency --function-name chartbeat-render` shows the current cap. It takes effect at once, but the next deploy sets it back to the value in `template.yaml`, so change the template too. The code-change alert doesn't cover this call, so no email goes out for it.
+- To see which function the throttle alarm is about (it sums all five), look at the `Throttles` metric for each `chartbeat-*` function in CloudWatch, or run `aws cloudwatch get-metric-statistics --namespace AWS/Lambda --metric-name Throttles --dimensions Name=FunctionName,Value=chartbeat-render --statistics Sum --period 300 --start-time $(date -u -d '-1 day' +%FT%TZ) --end-time $(date -u +%FT%TZ)`.
 - At most 3 live connections per screen. Pushed images are deleted after 7 days, replaced dashboard images 7 days after replacement, logs after 14 days.
 - Expected cost is about $1 to $3 a month.
 
