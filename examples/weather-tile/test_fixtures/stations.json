@@ -1,0 +1,23 @@
+{
+ "type": "FeatureCollection",
+ "features": [
+  {
+   "properties": {
+    "stationIdentifier": "KEXA",
+    "name": "Example Airport A"
+   }
+  },
+  {
+   "properties": {
+    "stationIdentifier": "KEXB",
+    "name": "Example Airport B"
+   }
+  },
+  {
+   "properties": {
+    "stationIdentifier": "KEXC",
+    "name": "Example Airport C"
+   }
+  }
+ ]
+}

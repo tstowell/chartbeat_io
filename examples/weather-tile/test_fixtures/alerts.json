@@ -1,0 +1,35 @@
+{
+ "type": "FeatureCollection",
+ "features": [
+  {
+   "properties": {
+    "event": "Winter Weather Advisory",
+    "status": "Actual",
+    "messageType": "Update",
+    "severity": "Moderate",
+    "headline": "Winter Weather Advisory issued December 14 at 3:02AM CST until December 15 at 12:00AM CST",
+    "onset": "2026-12-14T12:00:00-06:00",
+    "ends": "2026-12-15T00:00:00-06:00",
+    "expires": "2026-12-14T19:00:00-06:00"
+   }
+  },
+  {
+   "properties": {
+    "event": "Hazardous Weather Outlook",
+    "status": "Actual",
+    "messageType": "Alert",
+    "ends": null,
+    "expires": "2026-12-15T05:00:00-06:00"
+   }
+  },
+  {
+   "properties": {
+    "event": "Wind Chill Advisory",
+    "status": "Actual",
+    "messageType": "Alert",
+    "ends": "2026-12-14T10:00:00-06:00",
+    "expires": "2026-12-14T10:00:00-06:00"
+   }
+  }
+ ]
+}
