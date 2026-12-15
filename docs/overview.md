@@ -112,6 +112,8 @@ The screen page reports its own size: the browser window's width and height time
 
 The page sends it when it asks to pair, and again each time it opens its connection: at least every 110 minutes (it reconnects just before API Gateway's 2-hour limit), and after any dropped connection or reload. The server keeps the latest size on the screen's record. The page doesn't watch for resizes, so after you resize a browser window or change a TV's display setting, the new size is only used from the next connection. Reload the page, or run `chartbeat screen reload NAME`, to apply it at once.
 
+Markdown and HTML are drawn once for each distinct size and theme among the paired screens in the target rooms, connected or not, up to 6 per update (the sizes most screens share come first). A screen whose size wasn't drawn shows the nearest one, letterboxed. A size learned after an item was set is used from that item's next update. An uploaded PNG or JPEG is one image for every screen.
+
 If text looks tiny or a picture looks blurry on one screen, check that screen's size in `chartbeat screens`, reload it if the size is out of date, and check any inline styles for `px` values.
 
 ### The chartbeat command
