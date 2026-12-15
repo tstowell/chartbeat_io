@@ -1,0 +1,92 @@
+{
+ "properties": {
+  "updated": "2026-12-14T20:41:00+00:00",
+  "periods": [
+   {
+    "number": 1,
+    "name": "This Afternoon",
+    "startTime": "2026-12-14T15:00:00-06:00",
+    "endTime": "2026-12-14T18:00:00-06:00",
+    "isDaytime": true,
+    "temperature": 25,
+    "temperatureUnit": "F",
+    "probabilityOfPrecipitation": {
+     "unitCode": "wmoUnit:percent",
+     "value": 80
+    },
+    "windSpeed": "10 to 15 mph",
+    "windDirection": "WNW",
+    "shortForecast": "Light Snow",
+    "detailedForecast": "Light snow. Cloudy, with a high near 25. New snow accumulation of around an inch possible."
+   },
+   {
+    "number": 2,
+    "name": "Tonight",
+    "startTime": "2026-12-14T18:00:00-06:00",
+    "endTime": "2026-12-15T06:00:00-06:00",
+    "isDaytime": false,
+    "temperature": 9,
+    "temperatureUnit": "F",
+    "probabilityOfPrecipitation": {
+     "unitCode": "wmoUnit:percent",
+     "value": 70
+    },
+    "windSpeed": "10 to 15 mph",
+    "windDirection": "WNW",
+    "shortForecast": "Snow Showers Likely then Mostly Cloudy",
+    "detailedForecast": "Snow showers likely before midnight. Low around 9. New snow accumulation of 1 to 3 inches possible."
+   },
+   {
+    "number": 3,
+    "name": "Tuesday",
+    "startTime": "2026-12-15T06:00:00-06:00",
+    "endTime": "2026-12-15T18:00:00-06:00",
+    "isDaytime": true,
+    "temperature": 17,
+    "temperatureUnit": "F",
+    "probabilityOfPrecipitation": {
+     "unitCode": "wmoUnit:percent",
+     "value": 10
+    },
+    "windSpeed": "10 to 15 mph",
+    "windDirection": "WNW",
+    "shortForecast": "Partly Sunny",
+    "detailedForecast": "Partly sunny, with a high near 17."
+   },
+   {
+    "number": 4,
+    "name": "Tuesday Night",
+    "startTime": "2026-12-15T18:00:00-06:00",
+    "endTime": "2026-12-16T06:00:00-06:00",
+    "isDaytime": false,
+    "temperature": 2,
+    "temperatureUnit": "F",
+    "probabilityOfPrecipitation": {
+     "unitCode": "wmoUnit:percent",
+     "value": 20
+    },
+    "windSpeed": "10 to 15 mph",
+    "windDirection": "WNW",
+    "shortForecast": "Slight Chance Snow",
+    "detailedForecast": "A slight chance of snow. Mostly cloudy, with a low around 2. Little or no snow accumulation expected."
+   },
+   {
+    "number": 5,
+    "name": "Wednesday",
+    "startTime": "2026-12-16T06:00:00-06:00",
+    "endTime": "2026-12-16T18:00:00-06:00",
+    "isDaytime": true,
+    "temperature": 22,
+    "temperatureUnit": "F",
+    "probabilityOfPrecipitation": {
+     "unitCode": "wmoUnit:percent",
+     "value": 40
+    },
+    "windSpeed": "10 to 15 mph",
+    "windDirection": "WNW",
+    "shortForecast": "Chance Rain And Snow",
+    "detailedForecast": "A chance of rain and snow. High near 22. New snow accumulation of less than one inch possible."
+   }
+  ]
+ }
+}
