@@ -10,7 +10,11 @@ export const MAX_UPLOAD = 4 * 1024 * 1024;
 export const MAX_MARKUP = 20 * 1024;
 export const MAX_INLINE_IMAGES = 5;
 export const MAX_INLINE_BYTES = 3 * 1024 * 1024;
-export const MAX_RENDERS = 3;
+// Sizes drawn per update: room for every distinct screen size and theme in a home, with spares.
+export const MAX_RENDERS = 6;
+// Renders of one update that run at once. Keeps an update's wall time near the old three-in-a-row
+// while two updates together stay under the render function's reserved concurrency of 5.
+export const RENDER_PARALLEL = 2;
 const MAX_PIXELS = 50_000_000;
 
 export type Kind = 'image' | 'markdown' | 'html';
@@ -108,16 +112,25 @@ export async function storeRendered(d: Deps, kind: 'markdown' | 'html', resolved
   const ext = kind === 'markdown' ? 'md' : 'html';
   const sourceKey = `${base}.${ext}`;
   await d.store.put(sourceKey, Buffer.from(resolved), kind === 'markdown' ? 'text/markdown; charset=utf-8' : 'text/html; charset=utf-8');
-  const images: Record<string, string> = {};
-  let truncated = false;
-  for (const t of await renderTargets(d, rooms, theme)) {
+  const targetList = await renderTargets(d, rooms, theme);
+  const results = await inBatches(targetList, RENDER_PARALLEL, async (t) => {
     const out = await d.renderer.render({ [kind]: resolved, width: t.width, height: t.height, theme: t.theme } as any);
     const key = `${base}-${t.width}x${t.height}-${t.theme}.png`;
     await d.store.put(key, out.png, 'image/png');
-    images[sizeKey(t)] = key;
-    truncated ||= out.truncated;
-  }
-  return { images, sourceKey, truncated, kind };
+    return { t, key, truncated: out.truncated };
+  });
+  const images: Record<string, string> = {};
+  for (const r of results) images[sizeKey(r.t)] = r.key;
+  return { images, sourceKey, truncated: results.some((r) => r.truncated), kind };
+}
+
+/** Runs fn over items, at most `limit` at a time, and returns the results in the items' order. */
+async function inBatches<T, R>(items: T[], limit: number, fn: (item: T) => Promise<R>): Promise<R[]> {
+  const out = new Array<R>(items.length);
+  let next = 0;
+  const worker = async () => { while (next < items.length) { const i = next++; out[i] = await fn(items[i]); } };
+  await Promise.all(Array.from({ length: Math.min(limit, items.length) }, worker));
+  return out;
 }
 
 /** The best stored image for one screen: an upload fits all, else the exact size, else the nearest size (same theme first). */
