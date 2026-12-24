@@ -6,13 +6,24 @@ import { memoryDeps, type MemoryDeps } from '../src/lib/memory.ts';
 import { handleApi } from '../src/core/api.ts';
 import { authorize, bearer, checkSenderKey } from '../src/core/pairing.ts';
 import { handleRpc } from '../src/core/mcp.ts';
+import { HttpError } from '../src/lib/errors.ts';
 import type { Renderer } from '../src/lib/types.ts';
 
 const OPEN = new Set(['POST /v1/pair/start', 'POST /v1/pair/poll']);
 
 export async function realRenderer(): Promise<Renderer> {
-  const { render } = await import('../src/render/renderer.ts');
-  return { render: async (req) => { const r = await render(req); return { png: r.png, truncated: r.truncated }; } };
+  const { render, RenderError } = await import('../src/render/renderer.ts');
+  return {
+    render: async (req) => {
+      try {
+        const r = await render(req);
+        return { png: r.png, truncated: r.truncated, warnings: r.warnings };
+      } catch (e) {
+        if (e instanceof RenderError) throw new HttpError(422, 'render_failed', e.message); // as LambdaRenderer answers
+        throw e;
+      }
+    },
+  };
 }
 
 /** The mock runs on the wall clock, so rate limits and expiry behave as deployed. */

@@ -4,7 +4,7 @@
 
 <sub>Conceptual view, not the exact architecture. See [docs/architecture.md](docs/architecture.md) for that.</sub>
 
-Push pictures, Markdown and HTML to the screens around you (a TV, a Raspberry Pi on a spare monitor, a browser window) from a command, from an AI agent over MCP, or from anything that can make an HTTPS call. It runs serverless in your own AWS account, under your own domain, for a few dollars a month or less.
+Push pictures, SVG drawings, Markdown and HTML to the screens around you (a TV, a Raspberry Pi on a spare monitor, a browser window) from a command, from an AI agent over MCP, or from anything that can make an HTTPS call. It runs serverless in your own AWS account, under your own domain, for a few dollars a month or less.
 
 It's built for one owner and their own agent, and it's built to be safe to drop into an AWS account you already use: everything it creates is fenced in, and a runaway bill stops itself. If you'd like to run your own, the [install guide](docs/install.md) takes you from an empty account to a working screen.
 

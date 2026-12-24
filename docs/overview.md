@@ -14,7 +14,7 @@ See [architecture.md](architecture.md) for the diagrams.
 | --- | --- |
 | `template.yaml` | The SAM template: table, two buckets, five functions, three APIs, certificate, CloudFront, DNS records, alarms. Every name starts with `chartbeat-`, everything taggable carries `project=chartbeat`, and the five app roles sit under `/chartbeat-app/` with the `chartbeat-boundary` permissions boundary. |
 | `src/functions/{api,ws,authorizer,mcp,render}/handler.ts` | The five Lambda functions. |
-| `src/core/`, `src/lib/`, `src/render/` | Shared logic (pairing, pushes, dashboard, rooms, MCP tools), AWS adapters, and the Markdown/HTML to PNG renderer (Satori + resvg, no Chromium). |
+| `src/core/`, `src/lib/`, `src/render/` | Shared logic (pairing, pushes, dashboard, rooms, MCP tools), AWS adapters, and the Markdown/HTML/SVG to PNG renderer (Satori + resvg, no Chromium). |
 | `web/` | The static screen page served at `screen.<domain>`. |
 | `chartbeat-cli/` | The `chartbeat` command (`chartbeat.py`, Python 3.8+, standard library only) and its `pyproject.toml`. |
 | `policies/` | Every JSON file the walkthrough uses: the boundary, the deploy roles, the budget, the spend stop and the alert rules. |
@@ -31,8 +31,8 @@ Node 22 and Python 3.8+.
 ```bash
 npm ci
 npm run typecheck          # tsc, no output means clean
-npm test                   # 60 server tests (node --test)
-npm run test:cli           # 13 tests of the chartbeat command against the mock server
+npm test                   # 90 server tests (node --test)
+npm run test:cli           # 14 tests of the chartbeat command against the mock server
 npm run build              # dist/<function>/ for each function (x64 binaries on an x64 machine: build for real in step 12)
 npm run mock               # API on http://localhost:8787/v1, keys owner-test-key-0123456789abcdef and agent-test-key-0123456789abcdef
 ```
@@ -95,16 +95,28 @@ chartbeat room rm office --yes
 
 - **A push** shows full screen for its seconds (default 60, at most 300), then the screen goes back to its rotation. `push` defaults to priority `info`, which waits its turn; `immediate` shows at once without a frame; `warning` and `critical` show as alerts with a frame. `alert` is `push` with priority `warning`. A push that hasn't started by its expiry (default 10 minutes) is dropped. Each key can push once every 2 seconds.
 - **Dashboard items** rotate on the screens. `item set` creates one or changes it in place; without content it changes only settings. `--stale-after 2h` puts a "stale" badge on the item if no update arrives in that time, so a stopped job isn't silent. Nothing on the server refreshes items: they change only when something pushes a new version (your cron job, a Task Scheduler entry, or a Claude routine).
-- **Content:** PNG or JPEG (about 4 MB at most), or Markdown or simple HTML, which the server renders to a PNG at each screen's size. Markdown is capped at 20 KB. In Markdown, `![](img:ID)` embeds a picture you pushed earlier. See [Sizing content for every screen](#sizing-content-for-every-screen) before writing HTML with inline styles.
+- **Content:** PNG or JPEG (about 4 MB at most), or an SVG (2 MB at most), Markdown or simple HTML, which the server renders to a PNG at each screen's size. Markdown and HTML are capped at 20 KB. In Markdown, `![](img:ID)` embeds a picture you pushed earlier. See [Sizing content for every screen](#sizing-content-for-every-screen) before writing HTML with inline styles.
 
 ### Sizing content for every screen
 
-The server renders Markdown and HTML separately for each screen, at that screen's real pixel size, so a 4K TV gets a 4K picture.
+The server renders Markdown, HTML and SVG separately for each screen, at that screen's real pixel size, so a 4K TV gets a 4K picture.
 
 - **What scales by itself:** body text is 1/30 of the screen height and the margins are 5% of the width, sized to read across a room. Headings, lists, tables, code and quotes in Markdown, and the built-in look of HTML tags like `h1`, `p`, `table` and `pre`, are all sized from that base, so they look the same on a laptop and a TV.
 - **When it's too long:** the whole page shrinks to 85%, 70%, then 60% of that size, and only then is cut, with a "more" marker at the bottom. The push or item reports `truncated`.
 - **Inline styles don't scale.** A `style="..."` value is used exactly as written. `font-size: 14px` reads fine at 1080p but is tiny on a 4K screen, and it doesn't shrink with the rest of the page either. Give font sizes, padding and margins in `em` (relative to the base size) or `%` instead: `font-size: 0.8em` is always 80% of the body text. Don't add your own outer background or padding; the renderer already adds the margins and the theme's background.
+- **SVG is drawn sharp at any size.** See [SVG drawings](#svg-drawings).
 - **Pictures aren't redrawn.** A PNG or JPEG you push is only scaled to fit the screen, so a small one looks soft on a large screen. Send it at the screen's size: `chartbeat screens` and the agent's `list_screens` show each screen's width and height.
+
+### SVG drawings
+
+Push an `.svg` file like any other: `chartbeat push plan.svg`, `chartbeat item set plan plan.svg`, `Content-Type: image/svg+xml` in the API, or `svg` in the agent's tools. It's drawn as large as fits each screen, centered, at that screen's real pixel size.
+
+- **Size:** the file needs a `viewBox`, or a `width` and `height`. Only their ratio matters.
+- **Background:** most drawings have none and expect a white page, so that's what they get, on dark screens too. `--theme dark` puts one on the dark page color instead, which suits light lines; black lines would vanish there. A drawing that paints its own background keeps it, and the bars beside it take the same color. `currentColor` becomes the text color of the theme.
+- **Text** uses the two built-in fonts: JetBrains Mono for monospace families, Inter for all others. They cover Western European letters and signs like ± ° Ø µ, but not ≤ ⌀ → or Greek. Inter may be a little wider than the font the file asks for. For exact lettering, export the text as paths.
+- **Left out:** linked pictures (embedded PNG and JPEG are drawn), scripts, animation, and HTML labels (`foreignObject`, which Mermaid uses unless `htmlLabels` is off). When a linked picture, a label or a character is missing, the answer lists it in `warnings` and the command prints a note.
+- **Refused, with the reason:** files over 2 MB, compressed `.svgz`, text that isn't UTF-8, broken XML, a DOCTYPE that defines its own entities, more than 20 embedded pictures or 50 megapixels of them, a drawing that takes longer than 10 seconds, and a finished PNG over 4 MB (a photo filling a 4K screen; push that as a JPEG).
+- **Inside HTML,** an inline `<svg>` is drawn where it stands, so a tile can hold a sparkline or an icon. Give it a size in `em` or `%`; with only a `viewBox` it grows to the width of the page or 60% of its height. An SVG as a `data:` picture works in HTML and Markdown.
 
 ### How the server learns a screen's size
 
@@ -119,10 +131,10 @@ If text looks tiny or a picture looks blurry on one screen, check that screen's 
 Config, first match wins: the `CHARTBEAT_KEY`, `CHARTBEAT_URL` and `CHARTBEAT_ROOM` environment variables, then `~/.config/chartbeat/config.ini` (Mac, Linux, Pi) or `%APPDATA%\chartbeat\config.ini` (Windows). `CHARTBEAT_CONFIG` points at another file. The command refuses a config file that others can read, and never takes the key as an argument. A `room = NAME` line (or `CHARTBEAT_ROOM`) sets a default room for that machine; `--room all` overrides it.
 
 ```text
-chartbeat push [FILE|-] [--text T] [--md|--html|--code] [--title T] [--priority info|immediate|warning|critical] [--seconds N] [--expires 10m] [--theme light|dark|auto] [--room R ...]
+chartbeat push [FILE|-] [--text T] [--md|--html|--svg|--code] [--title T] [--priority info|immediate|warning|critical] [--seconds N] [--expires 10m] [--theme light|dark|auto] [--room R ...]
 chartbeat alert [the same options as push; --priority defaults to warning]
 chartbeat dismiss [ID] [--room R ...]
-chartbeat item set NAME [FILE|-] [--text T] [--md|--html|--code] [--title T] [--order N] [--enable|--disable] [--stale-after 2h] [--theme light|dark|auto] [--room R ...] [--must-exist]
+chartbeat item set NAME [FILE|-] [--text T] [--md|--html|--svg|--code] [--title T] [--order N] [--enable|--disable] [--stale-after 2h] [--theme light|dark|auto] [--room R ...] [--must-exist]
 chartbeat item list [--room R] [--json]
 chartbeat item rm NAME [--yes]
 chartbeat screens [--room R] [--json]
@@ -138,7 +150,7 @@ chartbeat room rm NAME [--yes]
 chartbeat render [FILE|-] -o OUT.png [--size 1920x1080] [--theme light|dark|auto]
 ```
 
-The content type comes from the file's extension (.png, .jpg, .md, .html). For stdin (`-`) use `--md`, `--html` or `--code` (`--code` wraps the text in a code block). `--text` is a short line of Markdown. `dismiss` with no ID clears whatever is showing or waiting in the rooms named, or everywhere. The screen commands with no SCREEN and no `--room` go to every screen; `identify` shows each screen's name and room in large type for 10 seconds. `item rm`, `room rm` and `screen unpair` ask first unless you add `--yes`. `render` previews Markdown or HTML as a PNG without showing it anywhere.
+The content type comes from the file's extension (.png, .jpg, .svg, .md, .html). For stdin (`-`) use `--md`, `--html`, `--svg` or `--code` (`--code` wraps the text in a code block). `--text` is a short line of Markdown. `dismiss` with no ID clears whatever is showing or waiting in the rooms named, or everywhere. The screen commands with no SCREEN and no `--room` go to every screen; `identify` shows each screen's name and room in large type for 10 seconds. `item rm`, `room rm` and `screen unpair` ask first unless you add `--yes`. `render` previews Markdown, HTML or SVG as a PNG without showing it anywhere.
 
 Examples:
 
@@ -147,6 +159,7 @@ chartbeat push --text "Deploy finished" --expires 5m
 chartbeat alert incident.md --priority critical
 chartbeat dismiss --room office
 chartbeat push chart.png --title "Q4 numbers" --seconds 120
+chartbeat item set plan floorplan.svg --title "Floor plan"
 chartbeat item set weather weather.md --title Weather
 df -h | chartbeat item set disk --code --title "Disk space"
 ./status-report.sh | chartbeat item set status --md -
@@ -165,7 +178,7 @@ Exit codes: 0 done, 1 anything else (a file that can't be read or written, or a 
 
 ### From an agent (Claude)
 
-With the connector from step 15, Claude has these tools: push_alert, dismiss_alert, set_dashboard_item, list_dashboard_items, remove_dashboard_item, list_screens, list_rooms, move_screen, pair_screen and unpair_screen. Each takes an image (base64 PNG or JPEG), Markdown or small HTML where content is needed. Claude asks before pair_screen, unpair_screen and remove_dashboard_item. The screen commands (next, reload, identify), screen settings, creating and deleting rooms and render previews are only in the API and the chartbeat command.
+With the connector from step 15, Claude has these tools: push_alert, dismiss_alert, set_dashboard_item, list_dashboard_items, remove_dashboard_item, list_screens, list_rooms, move_screen, pair_screen and unpair_screen. Each takes an image (base64 PNG or JPEG), SVG, Markdown or small HTML where content is needed. Claude asks before pair_screen, unpair_screen and remove_dashboard_item. The screen commands (next, reload, identify), screen settings, creating and deleting rooms and render previews are only in the API and the chartbeat command.
 
 Claude can also call the API directly with the agent key, kept as a secret in its session's or routine's environment, never in a prompt or a file in chat:
 
@@ -248,7 +261,7 @@ Each picks the simplest option.
 6. **IPv6:** api, ws and mcp get A records only (their API Gateway domains are IPv4 here); screen gets A and AAAA.
 7. **Uncollected approvals** are cleaned up lazily on the next pairing call, with an email.
 8. **A wrong pairing number** answers 409; the third ends the pairing. Unknown codes count toward the 10-minute lockout (five, then 423).
-9. **Markdown limit** is 20 KB per push or item.
+9. **Size limits** per push or item are 20 KB for Markdown and HTML, and 2 MB for SVG.
 10. **WebSocket ping** gets no reply; it only keeps the connection open.
 11. **The alert frame** is drawn by the page, not baked into the PNG.
 12. **Lambda throttle and error alarms** are one alarm each, summing all five functions.
@@ -256,6 +269,6 @@ Each picks the simplest option.
 
 ## What's tested and what isn't
 
-Tested here: typecheck; 60 server tests (pairing, pushes and priorities, dashboard, rooms, WebSocket tickets and caps, MCP protocol and tools, authorizer routing, handler wiring, the real renderer at 1080p and 4K in both themes, and races between parallel calls); 13 tests of the command against the mock server; the bundles load and answer (MCP 405 and 401, render returns a PNG); an arm64 build copies the arm64 sharp and resvg binaries; `cfn-lint` passes on the template.
+Tested here: typecheck; 90 server tests (pairing, pushes and priorities, dashboard, rooms, WebSocket tickets and caps, MCP protocol and tools, authorizer routing, handler wiring, the real renderer at 1080p and 4K in both themes, SVG drawing and hostile SVG files, and races between parallel calls); 14 tests of the command against the mock server; the bundles load and answer (MCP 405 and 401, render returns a PNG); an arm64 build copies the arm64 sharp and resvg binaries; `cfn-lint` passes on the template.
 
 Only checkable after deploy: that the exec role's policies really allow every resource in the template, certificate validation and DNS, CloudFront and the web page in a real browser and on the TV and Pi, SNS emails, alarms, the budget and spend stop, throttling, and the MCP connector in claude.ai.

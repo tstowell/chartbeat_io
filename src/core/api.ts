@@ -7,7 +7,7 @@ import { deleteItem, listItems, patchItem, putItem } from './dashboard.ts';
 import { deleteRoom, listRooms, listScreens, patchScreen, putRoom, screenCommand, unpairScreen } from './screens.ts';
 import { approvePairing, issueTicket, listPairings, pollPairing, rotateToken, startPairing } from './pairing.ts';
 import { screenState } from './state.ts';
-import { kindFromType, resolveImageRefs, MAX_MARKUP } from './content.ts';
+import { drawnText, drawnTheme, kindFromType, resolveImageRefs } from './content.ts';
 
 export interface ApiRequest {
   method: string;
@@ -83,11 +83,12 @@ route('POST', /^\/render$/, 'sender', async (d, r) => {
   }
   const theme = checkTheme(q(r, 'theme'));
   const c = kindFromType(r.headers['content-type'], r.body);
-  if (c.kind === 'image') throw new HttpError(415, 'unsupported_type', 'POST /render takes text/markdown or text/html');
-  if (c.body.length > MAX_MARKUP) throw new HttpError(413, 'too_large', 'Markdown and HTML can be up to 20 KB');
-  const text = await resolveImageRefs(d, c.body.toString('utf8'));
-  const out = await d.renderer.render({ [c.kind]: text, width, height, theme: theme === 'auto' ? 'dark' : theme } as any);
-  return { $png: out.png, truncated: out.truncated };
+  if (c.kind === 'image') throw new HttpError(415, 'unsupported_type', 'POST /render takes text/markdown, text/html or image/svg+xml');
+  const source = drawnText(c.kind, c.body);
+  const text = c.kind === 'svg' ? source : await resolveImageRefs(d, source);
+  const drawn = drawnTheme(c.kind, theme);
+  const out = await d.renderer.render({ [c.kind]: text, width, height, theme: drawn === 'auto' ? 'dark' : drawn } as any);
+  return { $png: out.png, truncated: out.truncated, warnings: out.warnings ?? [] };
 });
 
 // ----- screen routes -----
@@ -120,7 +121,10 @@ export async function handleApi(d: Deps, r: ApiRequest): Promise<ApiResponse> {
     if (kind !== 'open' && (!r.principal || r.principal.type !== kind)) throw new HttpError(403, 'forbidden', 'This credential cannot be used here');
     const result: any = await h(d, r, re.exec(r.path)!, r.principal ?? { type: 'sender', name: 'anonymous' });
     if (result && Buffer.isBuffer(result.$png)) {
-      return { status: 200, headers: { 'content-type': 'image/png', 'x-chartbeat-truncated': String(!!result.truncated) }, body: result.$png };
+      const headers: Record<string, string> = { 'content-type': 'image/png', 'x-chartbeat-truncated': String(!!result.truncated) };
+      // Percent-encoded, since a header can't carry every character a warning may name.
+      if (result.warnings.length) headers['x-chartbeat-warnings'] = encodeURIComponent(result.warnings.join('\n'));
+      return { status: 200, headers, body: result.$png };
     }
     return { status: STATUS[r.method] ?? 200, headers: { 'content-type': 'application/json' }, body: JSON.stringify(result ?? {}) };
   } catch (e) {

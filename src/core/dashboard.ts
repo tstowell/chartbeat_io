@@ -54,7 +54,7 @@ export async function putItem(d: Deps, who: Principal, name: string, input: Item
   await supersede(d, old);
   const screens = await notify(d, union(old?.rooms, s.rooms), () => ({ type: 'dashboard', name, version }));
   d.log('dashboard put', { name, version, by: who.name });
-  return { ...describe(d, row), created: !old, screens, truncated: stored.truncated };
+  return { ...describe(d, row), created: !old, screens, truncated: stored.truncated, ...(stored.warnings.length ? { warnings: stored.warnings } : {}) };
 }
 
 /** PATCH /dashboard/{name}: settings only. A theme change on rendered content renders it again from its source. */

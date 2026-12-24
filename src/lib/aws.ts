@@ -147,9 +147,13 @@ export class LambdaRenderer implements Renderer {
     const out = await this.lambda.send(new InvokeCommand({ FunctionName: this.fn, Payload: Buffer.from(JSON.stringify(req)) }));
     const text = Buffer.from(out.Payload ?? []).toString('utf8');
     const body = text ? JSON.parse(text) : {};
+    // A drawing that is too much work runs out of time or memory every time, so the sender is told not to retry (422, not 502).
+    if (out.FunctionError && req.svg !== undefined && /timed out|signal: killed|out of memory/i.test(String(body.errorMessage))) {
+      throw new HttpError(422, 'render_failed', 'The SVG takes too long or too much memory to draw; simplify it (large blurs and patterns cost the most)');
+    }
     if (out.FunctionError) throw new HttpError(502, 'render_failed', `Rendering failed: ${body.errorMessage ?? out.FunctionError}`);
     if (body.error) throw new HttpError(422, 'render_failed', String(body.message ?? body.error));
-    return { png: Buffer.from(body.png, 'base64'), truncated: !!body.truncated };
+    return { png: Buffer.from(body.png, 'base64'), truncated: !!body.truncated, warnings: body.warnings ?? [] };
   }
 }
 
