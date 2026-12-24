@@ -32,11 +32,13 @@ export interface Sockets {
 export interface RenderRequest {
   markdown?: string;
   html?: string;
+  svg?: string;
   width: number;
   height: number;
   theme: 'light' | 'dark';
 }
-export interface RenderResult { png: Buffer; truncated: boolean }
+/** `warnings` says in plain words what couldn't be drawn, such as a linked picture in an SVG. */
+export interface RenderResult { png: Buffer; truncated: boolean; warnings?: string[] }
 export interface Renderer { render(req: RenderRequest): Promise<RenderResult> }
 
 export interface Alerts { publish(subject: string, message: string): Promise<void> }

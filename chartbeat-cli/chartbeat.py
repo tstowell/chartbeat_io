@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""chartbeat: push pictures, Markdown and HTML to your chartbeat screens.
+"""chartbeat: push pictures, SVG drawings, Markdown and HTML to your chartbeat screens.
 
 One file, standard library only, Python 3.8 or newer. Reads the key from CHARTBEAT_KEY or a config file
 that only you can read; never from the command line.
@@ -153,7 +153,7 @@ class Client:
 
 # ---------- content ----------
 
-TYPES = {".png": "image/png", ".jpg": "image/jpeg", ".jpeg": "image/jpeg", ".md": "text/markdown", ".markdown": "text/markdown", ".html": "text/html", ".htm": "text/html", ".txt": "text/markdown"}
+TYPES = {".png": "image/png", ".jpg": "image/jpeg", ".jpeg": "image/jpeg", ".svg": "image/svg+xml", ".md": "text/markdown", ".markdown": "text/markdown", ".html": "text/html", ".htm": "text/html", ".txt": "text/markdown"}
 
 
 def read_content(args, required):
@@ -176,11 +176,13 @@ def read_content(args, required):
             return raw, "text/html"
         if args.md:
             return raw, "text/markdown"
+        if args.svg:
+            return raw, "image/svg+xml"
         if raw[:8] == b"\x89PNG\r\n\x1a\n":
             return raw, "image/png"
         if raw[:2] == b"\xff\xd8":
             return raw, "image/jpeg"
-        raise CliError("For stdin, say --md, --html or --code", EXIT_USAGE)
+        raise CliError("For stdin, say --md, --html, --svg or --code", EXIT_USAGE)
     path = Path(source)
     try:
         raw = path.read_bytes()
@@ -193,9 +195,11 @@ def read_content(args, required):
         return raw, "text/markdown"
     if args.html:
         return raw, "text/html"
+    if args.svg:
+        return raw, "image/svg+xml"
     ctype = TYPES.get(path.suffix.lower()) or mimetypes.guess_type(str(path))[0]
-    if ctype not in ("image/png", "image/jpeg", "text/markdown", "text/html"):
-        raise CliError("Can't tell what %s is; use .png, .jpg, .md or .html, or --md, --html or --code" % source, EXIT_USAGE)
+    if ctype not in ("image/png", "image/jpeg", "image/svg+xml", "text/markdown", "text/html"):
+        raise CliError("Can't tell what %s is; use .png, .jpg, .svg, .md or .html, or --md, --html, --svg or --code" % source, EXIT_USAGE)
     return raw, ctype
 
 
@@ -233,6 +237,15 @@ def out(args, data, line):
         print(line)
 
 
+def notes(args, truncated, warnings):
+    if args.quiet:
+        return
+    if truncated:
+        print("Note: the content didn't fit and was cut at the bottom", file=sys.stderr)
+    for w in warnings or []:
+        print("Note: %s" % w, file=sys.stderr)
+
+
 def table(rows, cols):
     if not rows:
         return "(none)"
@@ -262,8 +275,7 @@ def cmd_push(args, client, cfg, default_priority="info"):
               "expiresIn": args.expires, "theme": args.theme, "room": rooms_of(args, cfg)}
     data = client.request("POST", "/push", params, body, ctype).json()
     out(args, data, data.get("id"))
-    if data.get("truncated") and not args.quiet:
-        print("Note: the content didn't fit and was cut at the bottom", file=sys.stderr)
+    notes(args, data.get("truncated"), data.get("warnings"))
 
 
 def cmd_alert(args, client, cfg):
@@ -307,8 +319,7 @@ def cmd_item_set(args, client, cfg):
             raise CliError("Nothing to change: give content or a setting", EXIT_USAGE)
         data = client.request("PATCH", "/dashboard/" + name, body=patch).json()
     out(args, data, args.name)
-    if data.get("truncated") and not args.quiet:
-        print("Note: the content didn't fit and was cut at the bottom", file=sys.stderr)
+    notes(args, data.get("truncated"), data.get("warnings"))
 
 
 def cmd_item_list(args, client, cfg):
@@ -421,24 +432,25 @@ def cmd_room_rm(args, client, cfg):
 
 def cmd_render(args, client, cfg):
     body, ctype = read_content(args, True)
-    if ctype.startswith("image/"):
-        raise CliError("render takes Markdown or HTML", EXIT_USAGE)
+    if ctype in ("image/png", "image/jpeg"):
+        raise CliError("render takes Markdown, HTML or SVG", EXIT_USAGE)
     resp = client.request("POST", "/render", {"size": args.size, "theme": args.theme}, body, ctype)
     target = Path(args.output)
     try:
         target.write_bytes(resp.body)
     except OSError as e:
         raise CliError("Can't write %s: %s" % (args.output, e.strerror or e), EXIT_OTHER)
-    cut = (resp.headers.get("x-chartbeat-truncated") or resp.headers.get("X-Chartbeat-Truncated") or "").lower() == "true"
-    out(args, {"output": str(target), "bytes": len(resp.body), "truncated": cut}, str(target))
-    if cut and not args.quiet:
-        print("Note: the content didn't fit and was cut at the bottom", file=sys.stderr)
+    headers = {k.lower(): v for k, v in resp.headers.items()}
+    cut = headers.get("x-chartbeat-truncated", "").lower() == "true"
+    warnings = [w for w in urllib.parse.unquote(headers.get("x-chartbeat-warnings", "")).split("\n") if w]
+    out(args, {"output": str(target), "bytes": len(resp.body), "truncated": cut, "warnings": warnings}, str(target))
+    notes(args, cut, warnings)
 
 
 # ---------- argument parsing ----------
 
 def build_parser():
-    p = argparse.ArgumentParser(prog="chartbeat", description="Push pictures, Markdown and HTML to your chartbeat screens.")
+    p = argparse.ArgumentParser(prog="chartbeat", description="Push pictures, SVG drawings, Markdown and HTML to your chartbeat screens.")
     p.add_argument("--version", action="version", version="chartbeat " + __version__)
     common = argparse.ArgumentParser(add_help=False)
     common.add_argument("--json", action="store_true", help="print the full answer as JSON")
@@ -452,6 +464,7 @@ def build_parser():
         kind = sp.add_mutually_exclusive_group()
         kind.add_argument("--md", action="store_true", help="treat the input as Markdown")
         kind.add_argument("--html", action="store_true", help="treat the input as HTML")
+        kind.add_argument("--svg", action="store_true", help="treat the input as SVG")
         kind.add_argument("--code", action="store_true", help="show the input as a code block")
         sp.add_argument("--title")
         sp.add_argument("--theme", choices=["light", "dark", "auto"])
@@ -545,12 +558,13 @@ def build_parser():
     sp.add_argument("--yes", action="store_true")
     sp.set_defaults(func=cmd_room_rm)
 
-    sp = sub.add_parser("render", parents=[common], help="preview Markdown or HTML as a PNG without showing it")
+    sp = sub.add_parser("render", parents=[common], help="preview Markdown, HTML or SVG as a PNG without showing it")
     sp.add_argument("file", nargs="?", metavar="FILE|-")
     sp.add_argument("--text")
     kind = sp.add_mutually_exclusive_group()
     kind.add_argument("--md", action="store_true")
     kind.add_argument("--html", action="store_true")
+    kind.add_argument("--svg", action="store_true")
     kind.add_argument("--code", action="store_true")
     sp.add_argument("-o", "--output", required=True)
     sp.add_argument("--size", default="1920x1080")

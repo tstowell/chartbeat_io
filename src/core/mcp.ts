@@ -6,7 +6,7 @@ import { clearRooms, createPush, deletePush } from './push.ts';
 import { deleteItem, listItems, patchItem, putItem } from './dashboard.ts';
 import { listRooms, listScreens, moveScreen, unpairScreen } from './screens.ts';
 import { approvePairing } from './pairing.ts';
-import { MAX_MARKUP } from './content.ts';
+import { MAX_MARKUP, MAX_SVG } from './content.ts';
 
 export const PROTOCOL_VERSIONS = ['2025-11-25', '2025-06-18', '2025-03-26', '2024-11-05'];
 export const SERVER_INFO = { name: 'chartbeat', version: '1.0.0' };
@@ -15,7 +15,8 @@ const roomsSchema = { type: 'array', items: { type: 'string' }, description: 'Ro
 const contentProps = {
   image: { type: 'string', description: 'Base64 PNG or JPEG, up to about 4 MB decoded. Shown scaled to fit, not redrawn, so send it at the screen\'s pixel size (list_screens) or it looks soft on a large screen.' },
   markdown: { type: 'string', description: 'Markdown, rendered on the server at each screen\'s pixel size (up to 20 KB). Text, headings and tables scale with the screen.' },
-  html: { type: 'string', description: 'A small HTML page in the limited form the renderer handles (up to 20 KB), rendered at each screen\'s pixel size. Inline style values are used as written: give font sizes, padding and margins in em or %, never px, which stays the same size and looks tiny on a 4K screen. Don\'t add an outer background or padding; the renderer adds margins and the theme background.' },
+  html: { type: 'string', description: 'A small HTML page in the limited form the renderer handles (up to 20 KB), rendered at each screen\'s pixel size. Inline style values are used as written: give font sizes, padding and margins in em or %, never px, which stays the same size and looks tiny on a 4K screen. Don\'t add an outer background or padding; the renderer adds margins and the theme background. Inline <svg> is drawn.' },
+  svg: { type: 'string', description: 'The text of an SVG file (up to 2 MB), drawn sharply at each screen\'s pixel size and scaled to fit. Best for diagrams, charts and drawings. It needs a viewBox, or a width and height. With no background of its own it goes on white; for light lines on dark, set theme to dark or draw a background. Text uses the built-in Inter and JetBrains Mono fonts. Linked pictures, scripts, animation and foreignObject are left out; the answer\'s warnings say what was.' },
   theme: { type: 'string', enum: ['light', 'dark', 'auto'] },
 };
 
@@ -23,7 +24,7 @@ export const TOOLS = [
   {
     name: 'push_alert',
     title: 'Push to screens',
-    description: 'Show a one-off push on the screens in some rooms (all by default): an alert by default (priority warning), or a plain push with priority immediate (shows at once) or info (waits its turn). Give exactly one of image, markdown or html. Returns the push id.',
+    description: 'Show a one-off push on the screens in some rooms (all by default): an alert by default (priority warning), or a plain push with priority immediate (shows at once) or info (waits its turn). Give exactly one of image, markdown, html or svg. Returns the push id.',
     inputSchema: { type: 'object', properties: {
       ...contentProps, title: { type: 'string' },
       seconds: { type: 'integer', minimum: 1, maximum: 300, default: 60 },
@@ -43,7 +44,7 @@ export const TOOLS = [
   {
     name: 'set_dashboard_item',
     title: 'Create or update a dashboard item',
-    description: 'Creates the item or changes it in place. Content (one of image, markdown, html) is needed only for a new item; without content only settings change. Omitted settings keep their values. With mustExist, an unknown name is refused.',
+    description: 'Creates the item or changes it in place. Content (one of image, markdown, html, svg) is needed only for a new item; without content only settings change. Omitted settings keep their values. With mustExist, an unknown name is refused.',
     inputSchema: { type: 'object', required: ['name'], properties: {
       name: { type: 'string', pattern: '^[a-z0-9][a-z0-9-]{0,31}$' }, ...contentProps, title: { type: 'string' },
       order: { type: 'integer' }, enabled: { type: 'boolean' },
@@ -108,12 +109,12 @@ export const TOOLS = [
   },
 ];
 
-/** Turns exactly one of image / markdown / html into a body and content type, as the API would receive it. */
+/** Turns exactly one of image / markdown / html / svg into a body and content type, as the API would receive it. */
 export function contentFrom(a: Item, required: boolean): { body: Buffer; contentType: string } | undefined {
-  const given = ['image', 'markdown', 'html'].filter((k) => a[k] !== undefined && a[k] !== null && a[k] !== '');
-  if (given.length > 1) throw badRequest('Give only one of image, markdown or html');
+  const given = ['image', 'markdown', 'html', 'svg'].filter((k) => a[k] !== undefined && a[k] !== null && a[k] !== '');
+  if (given.length > 1) throw badRequest('Give only one of image, markdown, html or svg');
   if (given.length === 0) {
-    if (required) throw badRequest('Give one of image, markdown or html');
+    if (required) throw badRequest('Give one of image, markdown, html or svg');
     return undefined;
   }
   const k = given[0];
@@ -122,9 +123,13 @@ export function contentFrom(a: Item, required: boolean): { body: Buffer; content
     const b64 = a.image.replace(/^data:image\/[a-z]+;base64,/, '').replace(/\s+/g, '');
     if (!/^[A-Za-z0-9+/]*={0,2}$/.test(b64)) throw badRequest('image must be base64');
     const body = Buffer.from(b64, 'base64');
-    return { body, contentType: 'application/octet-stream' }; // kindFromType sniffs PNG or JPEG
+    return { body, contentType: 'application/octet-stream' }; // kindFromType sniffs PNG, JPEG or SVG
   }
   const body = Buffer.from(a[k], 'utf8');
+  if (k === 'svg') {
+    if (body.length > MAX_SVG) throw new HttpError(413, 'too_large', 'SVG files can be up to 2 MB');
+    return { body, contentType: 'image/svg+xml' };
+  }
   if (body.length > MAX_MARKUP) throw new HttpError(413, 'too_large', 'Markdown and HTML can be up to 20 KB');
   return { body, contentType: k === 'markdown' ? 'text/markdown' : 'text/html' };
 }

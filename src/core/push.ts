@@ -47,7 +47,7 @@ export async function createPush(d: Deps, who: Principal, input: PushInput) {
   await d.table.put(row);
   const screens = await notify(d, rooms, async (c) => pushEvent(d, row, c));
   d.log('push', { id, by: who.name, priority, rooms, screens });
-  return { id, title: title ?? null, priority, seconds, expiresIn, rooms, screens, truncated: stored.truncated };
+  return { id, title: title ?? null, priority, seconds, expiresIn, rooms, screens, truncated: stored.truncated, ...(stored.warnings.length ? { warnings: stored.warnings } : {}) };
 }
 
 export async function pushEvent(d: Deps, row: Item, conn: Item, remaining?: number) {

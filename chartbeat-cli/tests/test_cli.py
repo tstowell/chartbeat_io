@@ -119,7 +119,7 @@ class CliAgainstMock(unittest.TestCase):
         self.assertEqual(code, 0, err)
 
     def test_03_usage_and_content_errors(self):
-        self.assertEqual(run(["push", "-"], self.url, stdin=b"x")[0], 2, "stdin needs --md, --html or --code")
+        self.assertEqual(run(["push", "-"], self.url, stdin=b"x")[0], 2, "stdin needs --md, --html, --svg or --code")
         self.assertEqual(run(["push", self.file("x.gif", "GIF89a")], self.url)[0], 2)
         self.assertEqual(run(["push", "--text", "x" * 25000], self.url)[0], 5)
         self.assertEqual(run(["push", "--text", "x", "--room", "nowhere"], self.url)[0], 8)
@@ -160,6 +160,25 @@ class CliAgainstMock(unittest.TestCase):
         data = Path(out_png).read_bytes()
         self.assertEqual(data[1:4], b"PNG")
         self.assertEqual(int.from_bytes(data[16:20], "big"), 1280)
+
+    def test_06b_svg_is_drawn_and_what_was_left_out_is_said(self):
+        svg = '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 9"><path d="M0 0h9v9"/>%s</svg>'
+        out_png = os.path.join(self.tmp.name, "drawing.png")
+        code, _, err = run(["render", self.file("d.svg", svg % ""), "-o", out_png, "--size", "1280x720"], self.url)
+        self.assertEqual((code, err), (0, ""))
+        self.assertEqual(int.from_bytes(Path(out_png).read_bytes()[16:20], "big"), 1280)
+        code, out, err = run(["render", "-", "--svg", "--json", "-o", out_png], self.url, stdin=(svg % '<image href="x.png"/><text>\u2300</text>').encode())
+        self.assertEqual(code, 0, err)
+        self.assertEqual(len(json.loads(out)["warnings"]), 2)
+        self.assertIn("Note: Left out 1 picture", err)
+        self.assertIn("U+2300", err)
+        code, _, err = run(["item", "set", "part", self.file("d.svg", svg % '<image href="x.png"/>')], self.url)
+        self.assertEqual(code, 0, err)
+        self.assertIn("Note: Left out 1 picture", err)
+        code, _, err = run(["item", "set", "part", self.file("bad.svg", "<svg><g></svg>")], self.url)
+        self.assertEqual(code, 5)
+        self.assertIn("</svg> closes <g>", err)
+        self.assertEqual(run(["item", "rm", "part", "--yes"], self.url)[0], 0)
 
     def test_07_bad_or_missing_key(self):
         self.assertEqual(run(["screens"], self.url, key="wrong-key-0123456789abcdef")[0], 3)

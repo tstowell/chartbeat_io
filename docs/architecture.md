@@ -1,6 +1,6 @@
 # Architecture
 
-chartbeat is a single-user, serverless AWS app in `us-east-1`, defined in [`template.yaml`](../template.yaml). Senders push pictures, Markdown or HTML; screens around the house show them as soon as they arrive.
+chartbeat is a single-user, serverless AWS app in `us-east-1`, defined in [`template.yaml`](../template.yaml). Senders push pictures, SVG drawings, Markdown or HTML; screens around the house show them as soon as they arrive.
 
 ## How a push reaches a screen
 
@@ -27,7 +27,7 @@ flowchart LR
     Auth["chartbeat-authorizer<br/>sender keys / screen tokens"]
     Api["chartbeat-api<br/>pushes, screens, rooms,<br/>pairing, dashboard"]
     Mcp["chartbeat-mcp<br/>MCP tools, checks<br/>its own bearer key"]
-    Render["chartbeat-render<br/>Markdown/HTML to PNG<br/>(Satori + resvg)"]
+    Render["chartbeat-render<br/>Markdown/HTML/SVG to PNG<br/>(Satori + resvg)"]
     Ws["chartbeat-ws<br/>connect, disconnect, ping"]
   end
 
@@ -75,7 +75,7 @@ flowchart LR
 2. **Pairing.** The owner (or an agent such as Claude) approves it in one step, `pair approve CODE NUMBER`, with either sender key. An alert goes out on every pairing. A new screen goes in the room `main` unless another room is named.
 3. **The screen connects.** With its screen token it asks `POST /v1/screen/ws-ticket` for a ticket that lasts 60 seconds, then opens the WebSocket with that ticket. `chartbeat-ws` records the connection in DynamoDB.
 4. **A sender pushes.** The `chartbeat` command (or any HTTPS client) calls the HTTP API with a bearer key, checked by `chartbeat-authorizer` against hashes in Parameter Store. Claude uses the MCP server instead, which checks the same keys itself.
-5. **Rendering.** Markdown and HTML go to `chartbeat-render`, which returns a PNG. Pictures are stored in the images bucket.
+5. **Rendering.** Markdown, HTML and SVG go to `chartbeat-render`, which returns a PNG. Pictures are stored in the images bucket.
 6. **Delivery.** The API or MCP function posts a message to each target screen's WebSocket connection. The screen fetches the picture from a presigned S3 URL that expires after 15 minutes.
 
 ## Guardrails and alerts

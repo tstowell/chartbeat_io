@@ -1,20 +1,18 @@
-// Markdown (or limited HTML) -> Satori element tree -> SVG -> PNG with resvg.
+// Markdown (or limited HTML) -> Satori element tree -> SVG -> PNG with resvg. An SVG goes to svg.ts instead.
 // Sized for reading across a room: body text at 1/30 of the screen height, margins of 5% of the width,
 // text lines capped near 60 characters. If it doesn't fit, it shrinks to 85%, 70%, then 60%, then cuts with a "more" marker.
-import fs from 'node:fs';
-import path from 'node:path';
 import { Lexer, type Token, type Tokens } from 'marked';
 import satori from 'satori';
 import { Resvg } from '@resvg/resvg-js';
-import { parseDataUri } from './images.ts';
+import { RenderError } from './errors.ts';
+import { fonts } from './fonts.ts';
+import { parseDataUri, parseSvgUri, pngHeader, pngHeaderId } from './images.ts';
 import { parseHtml, parseStyle, type HNode } from './html.ts';
+import { cleanSvg, drawSvg, type CleanSvg } from './svg.ts';
 
-export class RenderError extends Error {
-  code: string;
-  constructor(code: string, message: string) { super(message); this.code = code; }
-}
+export { RenderError };
 
-export const LIMITS = { maxImages: 5, maxImageBytes: 3 * 1024 * 1024, maxPng: 4 * 1024 * 1024, maxInput: 4.5 * 1024 * 1024, minSide: 100, maxSide: 7680 };
+export const LIMITS = { maxImages: 5, maxSvgs: 40, maxImageBytes: 3 * 1024 * 1024, maxPng: 4 * 1024 * 1024, maxInput: 4.5 * 1024 * 1024, minSide: 100, maxSide: 7680 };
 export const SCALES = [1, 0.85, 0.7, 0.6];
 
 type El = { type: string; props: Record<string, any> };
@@ -28,34 +26,51 @@ export const THEMES = {
 };
 type Theme = (typeof THEMES)['dark'];
 
-// ---------- fonts ----------
-
-let fontCache: { name: string; data: Buffer; weight: 400 | 600 | 700; style: 'normal' | 'italic' }[] | undefined;
-export function fontDir(): string {
-  if (process.env.FONT_DIR) return process.env.FONT_DIR;
-  if (process.env.LAMBDA_TASK_ROOT) return path.join(process.env.LAMBDA_TASK_ROOT, 'fonts');
-  return path.resolve('node_modules/@fontsource');
-}
-function fonts() {
-  if (fontCache) return fontCache;
-  const dir = fontDir();
-  const find = (file: string) => {
-    for (const p of [path.join(dir, file), path.join(dir, 'inter/files', file), path.join(dir, 'jetbrains-mono/files', file)]) if (fs.existsSync(p)) return fs.readFileSync(p);
-    throw new Error(`Font ${file} not found under ${dir}`);
-  };
-  fontCache = [];
-  for (const weight of [400, 600, 700] as const) {
-    for (const style of ['normal', 'italic'] as const) fontCache.push({ name: 'Inter', data: find(`inter-latin-${weight}-${style}.woff`), weight, style });
-  }
-  fontCache.push({ name: 'JetBrains Mono', data: find('jetbrains-mono-latin-400-normal.woff'), weight: 400, style: 'normal' });
-  return fontCache;
-}
-
 // ---------- layout context ----------
 
-interface Ctx { t: Theme; f: number; width: number; height: number; col: number; images: { count: number; bytes: number } }
+interface Ctx { t: Theme; f: number; width: number; height: number; col: number; images: { count: number; bytes: number }; svgs: CleanSvg[] }
 
-function image(src: string, alt: string, c: Ctx, maxW: number): El {
+/**
+ * Lays out an SVG inside Markdown or HTML. Satori only needs its size, so it gets an empty stand-in picture;
+ * drawSvgs() swaps in the drawing once the layout has settled how large it ends up.
+ */
+function svgImage(source: string, c: Ctx, maxW: number, attrs: Record<string, string> = {}): El {
+  if (c.svgs.length >= LIMITS.maxSvgs) throw new RenderError('too_many_images', `Up to ${LIMITS.maxSvgs} SVG drawings per render`);
+  const svg = cleanSvg(source);
+  c.svgs.push(svg);
+  // Like a picture, it only shrinks to fit. One with no size of its own (just a viewBox) grows to fit too.
+  const fit = Math.min(maxW / svg.width, (c.height * 0.6) / svg.height);
+  const k = svg.sizeless ? fit : Math.min(1, fit);
+  const w = Math.max(1, Math.round(svg.width * k)), h = Math.max(1, Math.round(svg.height * k));
+  const style = parseStyle(attrs.style);
+  // Satori's own rules for a picture with only one side given distort it, so the other side follows the drawing's shape.
+  const relative = (v: string | undefined) => (/^[\d.]+(em|%)$/.test(v ?? '') ? v : undefined);
+  const width = style.width ?? relative(attrs.width), height = style.height ?? relative(attrs.height);
+  const ratio = svg.width / svg.height;
+  const other = (v: string | number | undefined, by: number) => (typeof v === 'string' && !v.endsWith('%') ? v.replace(/^[\d.]+/, (n) => String(Number(n) * by)) : undefined);
+  const size = width !== undefined || height !== undefined
+    ? { width: width ?? other(height, ratio) ?? 'auto', height: height ?? other(width, 1 / ratio) ?? 'auto' }
+    : { width: w, height: h };
+  const src = `data:image/png;base64,${pngHeader(w, h, c.svgs.length - 1).toString('base64')}`;
+  return el('img', { ...style, ...size }, undefined, { src });
+}
+
+/** Replaces each stand-in with its drawing, at the exact size the layout gave it. */
+function drawSvgs(svg: string, c: Ctx): string {
+  if (!c.svgs.length) return svg;
+  return svg.replace(/<image\b[^>]*>/g, (tag) => {
+    const src = /href="data:image\/png;base64,([^"]{1,80})"/.exec(tag);
+    const n = src ? pngHeaderId(Buffer.from(src[1], 'base64')) : undefined;
+    if (!src || n === undefined || !c.svgs[n]) return tag;
+    const side = (name: string, max: number) => Math.max(1, Math.min(max, Math.round(Number(new RegExp(`\\s${name}="([\\d.]+)"`).exec(tag)?.[1]) || 1)));
+    const png = drawSvg(c.svgs[n], side('width', c.width * 2), side('height', c.height * 2), c.t.fg);
+    return tag.replace(src[1], () => png.toString('base64'));
+  });
+}
+
+function image(src: string, alt: string, c: Ctx, maxW: number, attrs?: Record<string, string>): El {
+  const svg = parseSvgUri(src);
+  if (svg !== undefined) return svgImage(svg, c, maxW, attrs);
   const img = parseDataUri(src);
   if (!img) return el('span', { color: c.t.muted }, `[${alt || 'image'}]`); // web addresses and chartbeat ids that didn't resolve aren't fetched
   c.images.count++;
@@ -192,8 +207,10 @@ function htmlNode(n: HNode | string, c: Ctx, pre = false): Child {
 
   if (tag === 'br') return el('div', { width: '100%', height: 0 }, '');
   if (tag === 'hr') return el('div', { height: Math.max(2, c.f / 15), background: c.t.border, marginBottom: 0.45 * c.f, width: '100%' }, '');
+  if (tag === 'svg') return n.svg ? svgImage(n.svg, c, c.width * 0.9, n.attrs) : null;
   if (tag === 'img') {
-    const im = image(n.attrs.src ?? '', n.attrs.alt ?? '', c, c.width * 0.9);
+    const im = image(n.attrs.src ?? '', n.attrs.alt ?? '', c, c.width * 0.9, n.attrs);
+    if (parseSvgUri(n.attrs.src ?? '') !== undefined) return im;
     const style = parseStyle(n.attrs.style);
     const w = Number(n.attrs.width), h = Number(n.attrs.height);
     if (im.type === 'img' && w > 0 && h > 0) { im.props.width = Math.round(w); im.props.height = Math.round(h); }
@@ -201,7 +218,7 @@ function htmlNode(n: HNode | string, c: Ctx, pre = false): Child {
     return im;
   }
   const isPre = pre || tag === 'pre';
-  const allInline = n.children.every((k) => typeof k === 'string' || INLINE.has(k.tag) || k.tag === 'br' || k.tag === 'img');
+  const allInline = n.children.every((k) => typeof k === 'string' || INLINE.has(k.tag) || k.tag === 'br' || k.tag === 'img' || k.tag === 'svg');
   // Whitespace between block elements is layout noise, not text.
   const source = allInline || isPre ? n.children : n.children.filter((k) => typeof k !== 'string' || k.trim());
   let kids = source.map((k) => htmlNode(k, c, isPre)).filter((k) => k !== null && k !== '') as Child[];
@@ -241,7 +258,7 @@ function htmlBlocks(html: string, c: Ctx): El[] {
     run = [];
   };
   for (const k of top.children) {
-    if (typeof k === 'string' || INLINE.has(k.tag) || k.tag === 'img' || k.tag === 'br') { run.push(k); continue; }
+    if (typeof k === 'string' || INLINE.has(k.tag) || k.tag === 'img' || k.tag === 'svg' || k.tag === 'br') { run.push(k); continue; }
     flush();
     const b = htmlNode(k, c);
     if (b && typeof b !== 'string') blocks.push(b);
@@ -252,8 +269,8 @@ function htmlBlocks(html: string, c: Ctx): El[] {
 
 // ---------- page and fitting ----------
 
-export interface RenderInput { markdown?: string; html?: string; width: number; height: number; theme?: 'light' | 'dark' }
-export interface RenderOutput { png: Buffer; truncated: boolean; scale: number; ms: number }
+export interface RenderInput { markdown?: string; html?: string; svg?: string; width: number; height: number; theme?: 'light' | 'dark' }
+export interface RenderOutput { png: Buffer; truncated: boolean; scale: number; ms: number; warnings: string[] }
 
 function page(blocks: El[], c: Ctx, fixedHeight: boolean, more: boolean): El {
   const margin = Math.round(c.width * 0.05);
@@ -287,13 +304,24 @@ export async function render(input: RenderInput): Promise<RenderOutput> {
   const width = Math.round(Number(input.width)), height = Math.round(Number(input.height));
   if (!(width >= LIMITS.minSide && width <= LIMITS.maxSide && height >= LIMITS.minSide && height <= LIMITS.maxSide)) throw new RenderError('bad_size', 'width and height must be 100 to 7680');
   const theme = THEMES[input.theme === 'light' ? 'light' : 'dark'];
-  const text = input.markdown ?? input.html;
-  if (typeof text !== 'string' || (input.markdown !== undefined && input.html !== undefined)) throw new RenderError('bad_request', 'Give markdown or html');
+  const given = [input.markdown, input.html, input.svg].filter((x) => x !== undefined);
+  const text = given[0];
+  if (typeof text !== 'string' || given.length > 1) throw new RenderError('bad_request', 'Give one of markdown, html or svg');
   if (Buffer.byteLength(text) > LIMITS.maxInput) throw new RenderError('too_large', 'The content is too large');
+
+  const done = (png: Buffer, truncated: boolean, scale: number, warnings: string[]): RenderOutput => {
+    if (png.length > LIMITS.maxPng) throw new RenderError('png_too_large', 'The rendered image is over 4 MB');
+    return { png, truncated, scale, ms: Math.round(performance.now() - t0), warnings };
+  };
+  if (input.svg !== undefined) {
+    const svg = cleanSvg(text);
+    // Drawings are made for a white page, so light means white here rather than the off-white behind text.
+    return done(drawSvg(svg, width, height, theme.fg, input.theme === 'light' ? '#ffffff' : theme.bg), false, 1, svg.warnings);
+  }
 
   const ctxAt = (scale: number): Ctx => {
     const f = Math.max(8, Math.round((height / 30) * scale));
-    return { t: theme, f, width, height, col: Math.min(width - 2 * Math.round(width * 0.05), Math.round(f * 30)), images: { count: 0, bytes: 0 } };
+    return { t: theme, f, width, height, col: Math.min(width - 2 * Math.round(width * 0.05), Math.round(f * 30)), images: { count: 0, bytes: 0 }, svgs: [] };
   };
   const blocksAt = (c: Ctx) => (input.markdown !== undefined ? markdownBlocks(text, c) : htmlBlocks(text, c));
 
@@ -315,8 +343,7 @@ export async function render(input: RenderInput): Promise<RenderOutput> {
     }
     chosen = { c, blocks: blocks.slice(0, Math.max(1, lo)), scale, more: true };
   }
-  const svg = await svgOf(page(chosen.blocks, chosen.c, true, chosen.more), width, height);
+  const svg = drawSvgs(await svgOf(page(chosen.blocks, chosen.c, true, chosen.more), width, height), chosen.c);
   const png = Buffer.from(new Resvg(svg, { fitTo: { mode: 'width', value: width }, font: { loadSystemFonts: false } }).render().asPng());
-  if (png.length > LIMITS.maxPng) throw new RenderError('png_too_large', 'The rendered image is over 4 MB');
-  return { png, truncated: chosen.more, scale: chosen.scale, ms: Math.round(performance.now() - t0) };
+  return done(png, chosen.more, chosen.scale, [...new Set(chosen.c.svgs.flatMap((s) => s.warnings))]);
 }

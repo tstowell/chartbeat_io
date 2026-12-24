@@ -31,3 +31,25 @@ export function parseDataUri(src: string): DataImage | undefined {
   if (!size) return undefined;
   return { src: `data:image/${size.type};base64,${buf.toString('base64')}`, width: size.width, height: size.height, bytes: buf.length };
 }
+
+/** The text of a data:image/svg+xml URI, base64 or percent-encoded. */
+export function parseSvgUri(src: string): string | undefined {
+  const m = /^data:image\/svg\+xml((?:;[\w=-]+)*),([\s\S]*)$/i.exec(src.trim());
+  if (!m) return undefined;
+  if (/;base64$/i.test(m[1])) return Buffer.from(m[2], 'base64').toString('utf8');
+  try { return decodeURIComponent(m[2]); } catch { return m[2]; } // a bare % is common in hand-written ones
+}
+
+const PNG_START = Buffer.from('89504e470d0a1a0a0000000d49484452', 'hex');
+/** Just enough of a PNG to give Satori a size, with a number in the unused bytes after it to tell stand-ins apart. */
+export function pngHeader(width: number, height: number, id: number): Buffer {
+  const b = Buffer.alloc(PNG_START.length + 16);
+  PNG_START.copy(b);
+  b.writeUInt32BE(width, 16);
+  b.writeUInt32BE(height, 20);
+  b.write('svg!', 24, 'latin1');
+  b.writeUInt32BE(id, 28);
+  return b;
+}
+export const pngHeaderId = (b: Buffer): number | undefined =>
+  (b.length === PNG_START.length + 16 && b.toString('latin1', 24, 28) === 'svg!' ? b.readUInt32BE(28) : undefined);
